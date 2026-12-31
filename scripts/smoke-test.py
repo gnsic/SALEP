@@ -23,8 +23,8 @@ TIMEOUT = 60
 MIN_TOUCH_DP = 48
 CLIPS = ROOT / "app/src/androidTest/assets/fixtures"
 DOWNLOADS = "/sdcard/Download"
-# Emulators can play at most the second one.
-HDR = ("hdr-hlg", "hdr-av1")
+# Emulators refuse the first one, and every device can play the second.
+HDR = ("hdr-hlg", "hdr-8bit")
 
 
 def adb(*args, check=True):
@@ -307,6 +307,8 @@ def main(apk, pictures):
         add_video(clip)
         ending = import_result(refused, warned)
         picture(f"8-{clip}")
+        if clip == "hdr-8bit" and ending == refused:
+            raise SystemExit("FAIL: every device can play the 8-bit HDR clip")
         if ending is not None:
             tap("Close")
     tap("Back")
