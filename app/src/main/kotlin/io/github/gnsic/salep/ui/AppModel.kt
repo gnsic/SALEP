@@ -1,0 +1,233 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package io.github.gnsic.salep.ui
+
+import android.app.Application
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.SavedStateHandle
+import io.github.gnsic.salep.core.Canvas
+import io.github.gnsic.salep.core.Command
+import io.github.gnsic.salep.core.NativeCore
+import io.github.gnsic.salep.core.Project
+import io.github.gnsic.salep.core.ProjectEntry
+import io.github.gnsic.salep.core.ProjectState
+import io.github.gnsic.salep.core.ProjectStore
+import io.github.gnsic.salep.core.SalepCoreException
+import io.github.gnsic.salep.core.SavedProject
+import io.github.gnsic.salep.core.Timebase
+import io.github.gnsic.salep.media.VideoEncoders
+import java.io.File
+import java.io.IOException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+sealed interface Screen {
+    /** [entries] is null until the list has been read. */
+    data class Projects(val entries: List<ProjectEntry>?) : Screen
+
+    data class NewProject(val number: Int, val presets: List<CanvasPreset>) : Screen
+
+    /** [isSaved] is false when the last edit could not be written to disk. */
+    data class Editor(
+        val project: ProjectState,
+        val isSaved: Boolean,
+        val presets: List<CanvasPreset>,
+    ) : Screen
+}
+
+/**
+ * What is on screen, and everything a screen can ask for.
+ *
+ * All file and Rust work runs on one background thread, in the order it was asked for.
+ * A screen shows an edit only after it was saved.
+ */
+class AppModel(app: Application, private val savedState: SavedStateHandle) : AndroidViewModel(app) {
+    private val store = ProjectStore(File(app.filesDir, "projects"))
+    private val disk = Dispatchers.IO.limitedParallelism(1)
+
+    // Never cancelled, so an edit that was asked for just before the app closes still happens.
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var project: SavedProject? = null
+
+    // Reading the codec list is slow, so this is only used on the background thread.
+    private val presets by lazy { canvasPresets(VideoEncoders::canEncode) }
+
+    val coreVersion: String = NativeCore.coreVersion()
+
+    var screen: Screen by mutableStateOf(Screen.Projects(null))
+        private set
+
+    /** Why the last request failed: a code from Rust, or one of the constants below. */
+    var problem: String? by mutableStateOf(null)
+        private set
+
+    /** True while projects are created, opened, renamed or deleted. */
+    var isBusy by mutableStateOf(false)
+        private set
+
+    init {
+        exclusive {
+            // After Android stopped the app in the background, go back to the same project.
+            val number = savedState.get<Int>(OPEN_PROJECT)
+            if (number == null) showProjects() else openNow(number)
+        }
+    }
+
+    fun clearProblem() {
+        problem = null
+    }
+
+    fun newProject() = exclusive {
+        screen = withContext(disk) { Screen.NewProject(store.nextNumber(), presets) }
+    }
+
+    fun showList() = exclusive { showProjects() }
+
+    fun create(name: String, timebase: Timebase, canvas: Canvas) = exclusive {
+        show(
+            withContext(disk) {
+                checkCanvas(canvas)
+                store.create(name, timebase, canvas)
+            },
+        )
+    }
+
+    fun open(number: Int) = exclusive { openNow(number) }
+
+    fun rename(number: Int, name: String, onDone: () -> Unit) = exclusive {
+        withContext(disk) { store.rename(number, name) }
+        showProjects()
+        onDone()
+    }
+
+    fun delete(number: Int) = exclusive {
+        withContext(disk) { store.delete(number) }
+        showProjects()
+    }
+
+    fun undo() = edit { if (it.state.canUndo) it.undo() }
+
+    fun redo() = edit { if (it.state.canRedo) it.redo() }
+
+    fun retrySave() = edit { it.save() }
+
+    fun setCanvas(canvas: Canvas, onDone: () -> Unit) = edit(onDone) {
+        checkCanvas(canvas)
+        it.apply(Command.setCanvas(canvas))
+    }
+
+    /** Closes the project. If it still cannot be saved, asks first by setting [problem]. */
+    fun leaveEditor(evenIfUnsaved: Boolean = false) = exclusive {
+        val leaving = project ?: return@exclusive
+        val canLeave = withContext(disk) {
+            try {
+                if (!leaving.isSaved) leaving.save()
+            } catch (_: IOException) {
+                if (!evenIfUnsaved) return@withContext false
+            }
+            leaving.close()
+            true
+        }
+        if (!canLeave) {
+            problem = UNSAVED
+            return@exclusive
+        }
+        project = null
+        savedState.remove<Int>(OPEN_PROJECT)
+        showProjects()
+    }
+
+    override fun onCleared() {
+        val leaving = project ?: return
+        project = null
+        // Runs after every edit that is still waiting.
+        CoroutineScope(disk).launch { leaving.close() }
+    }
+
+    private suspend fun showProjects() {
+        val entries = withContext(disk) { store.list() }
+        screen = Screen.Projects(entries)
+    }
+
+    private suspend fun openNow(number: Int) {
+        try {
+            show(withContext(disk) { store.open(number) })
+        } catch (error: Exception) {
+            savedState.remove<Int>(OPEN_PROJECT)
+            showProjects()
+            throw error
+        }
+    }
+
+    private suspend fun show(opened: SavedProject) {
+        project = opened
+        savedState[OPEN_PROJECT] = opened.number
+        screen = withContext(disk) { editorFor(opened) }
+    }
+
+    private fun editorFor(project: SavedProject) = Screen.Editor(project.state, project.isSaved, presets)
+
+    /** Runs on the background thread. Rust explains bad sizes first; then the encoder decides. */
+    private fun checkCanvas(canvas: Canvas) {
+        Project.create("Check", Timebase.FPS_24, canvas).close()
+        if (!VideoEncoders.canEncode(canvas)) throw CannotEncode()
+    }
+
+    private fun edit(onDone: () -> Unit = {}, change: (SavedProject) -> Unit) {
+        val editing = project ?: return
+        attempt {
+            screen = withContext(disk) {
+                try {
+                    change(editing)
+                } catch (_: IOException) {
+                    // The edit happened but is not on disk. The editor shows that.
+                }
+                editorFor(editing)
+            }
+            onDone()
+        }
+    }
+
+    /** For work that replaces the screen. A second request is ignored until the first ends. */
+    private fun exclusive(body: suspend () -> Unit) {
+        if (isBusy) return
+        isBusy = true
+        attempt {
+            try {
+                body()
+            } finally {
+                isBusy = false
+            }
+        }
+    }
+
+    private fun attempt(body: suspend () -> Unit) {
+        problem = null
+        scope.launch {
+            try {
+                body()
+            } catch (error: SalepCoreException) {
+                problem = error.code
+            } catch (_: CannotEncode) {
+                problem = CANNOT_ENCODE
+            } catch (_: IOException) {
+                problem = STORAGE
+            }
+        }
+    }
+
+    private class CannotEncode : Exception()
+
+    companion object {
+        const val CANNOT_ENCODE = "cannotEncode"
+        const val STORAGE = "storage"
+        const val UNSAVED = "unsaved"
+
+        private const val OPEN_PROJECT = "openProject"
+    }
+}

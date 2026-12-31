@@ -40,6 +40,8 @@ pub enum Command {
     DeleteClip { clip: ClipId },
     /// Removes a clip and moves later clips on its track earlier by its length.
     RippleDelete { clip: ClipId },
+    /// Changes the project's name. Spaces around it are removed.
+    Rename { name: String },
     /// Changes the canvas size.
     SetCanvas { width: u32, height: u32 },
     /// Changes where a clip's picture goes.
@@ -126,6 +128,10 @@ impl Command {
                 for later in track.clips.iter_mut().skip(position) {
                     later.start -= removed.length;
                 }
+                Ok(())
+            }
+            Self::Rename { ref name } => {
+                name.trim().clone_into(&mut project.name);
                 Ok(())
             }
             Self::SetCanvas { width, height } => {

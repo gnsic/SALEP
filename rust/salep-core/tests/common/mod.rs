@@ -43,7 +43,7 @@ pub fn new_session(rate: (u32, u32)) -> Session {
         width: 1920,
         height: 1080,
     };
-    Session::create(Timebase::new(rate.0, rate.1).unwrap(), canvas).unwrap()
+    Session::create("Test", Timebase::new(rate.0, rate.1).unwrap(), canvas).unwrap()
 }
 
 pub fn only_track(session: &Session) -> TrackId {

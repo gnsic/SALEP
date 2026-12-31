@@ -1,5 +1,58 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name" translatable="false">SALEP</string>
-    <string name="core_version">Core %1$s</string>
+    <string name="version">SALEP %1$s</string>
+
+    <string name="projects">Projects</string>
+    <string name="new_project">New project</string>
+    <string name="no_projects">No projects yet</string>
+    <string name="no_projects_hint">New projects are saved on this phone.</string>
+    <string name="unnamed_project">Project %1$d</string>
+    <string name="length_and_changed">%1$s, changed %2$s</string>
+    <string name="just_now">just now</string>
+    <string name="more_actions">More actions for %1$s</string>
+
+    <string name="name">Name</string>
+    <string name="rename">Rename</string>
+    <string name="rename_title">Rename project</string>
+    <string name="delete">Delete</string>
+    <string name="delete_title">Delete %1$s?</string>
+    <string name="delete_explanation">You can\'t undo this. The original videos stay on your phone.</string>
+
+    <string name="canvas">Canvas</string>
+    <string name="canvas_explanation">The size of the finished video. You can change it later.</string>
+    <string name="canvas_custom">Custom</string>
+    <string name="canvas_any_size">Any size</string>
+    <string name="canvas_width">Width</string>
+    <string name="canvas_height">Height</string>
+    <string name="canvas_size">%1$d × %2$d</string>
+    <string name="canvas_button">Canvas %1$s</string>
+    <string name="change_canvas">Change canvas</string>
+    <string name="empty_canvas">Empty canvas</string>
+    <string name="frame_rate">%1$s fps</string>
+    <string name="frame_rate_title">Frame rate</string>
+    <string name="frame_rate_explanation">Every cut lands on one of these frames, so you can\'t change this later.</string>
+    <string name="create_project">Create project</string>
+
+    <string name="back">Back</string>
+    <string name="cancel">Cancel</string>
+    <string name="close">Close</string>
+    <string name="undo">Undo</string>
+    <string name="redo">Redo</string>
+
+    <string name="not_saved">Your last change isn\'t saved. Free up some space, then save again.</string>
+    <string name="save_again">Save again</string>
+    <string name="leave_title">Leave without saving?</string>
+    <string name="leave_explanation">Your last changes can\'t be saved and will be lost.</string>
+    <string name="leave">Leave</string>
+    <string name="stay">Stay</string>
+
+    <string name="problem_title">That didn\'t work</string>
+    <string name="problem_name">Enter a name with 1 to 100 characters.</string>
+    <string name="problem_canvas">Width and height must be even numbers from 16 to 16384.</string>
+    <string name="problem_encoder">This phone can\'t export video at that size. Choose a smaller one.</string>
+    <string name="problem_newer">A newer version of SALEP made this project. Update the app to open it.</string>
+    <string name="problem_damaged">This project file is damaged and can\'t be opened.</string>
+    <string name="problem_storage">The files can\'t be read or written. Check that the phone has free space.</string>
+    <string name="problem_other">The project can\'t be used (%1$s).</string>
 </resources>

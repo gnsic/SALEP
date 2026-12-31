@@ -1,0 +1,152 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package io.github.gnsic.salep.core
+
+import android.util.AtomicFile
+import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
+import java.io.IOException
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+/** Saves real files with the real Rust library. A new store stands for a restarted app. */
+class ProjectStoreTest {
+    private val root = File(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir, "store-test")
+    private val hd = Canvas(1920, 1080)
+    private val square = Canvas(1080, 1080)
+
+    @Before
+    @After
+    fun clean() {
+        root.deleteRecursively()
+    }
+
+    private fun store() = ProjectStore(root)
+
+    private fun create(name: String = "Trip") = store().create(name, Timebase.FPS_29_97, hd)
+
+    private fun reopened(number: Int): ProjectState = store().open(number).use { it.state }
+
+    @Test
+    fun everyEditIsOnDiskWhenTheCallReturns() {
+        val project = create()
+        assertEquals("Trip" to hd, reopened(project.number).let { it.name to it.canvas })
+
+        project.apply(Command.setCanvas(square))
+        assertEquals(square, reopened(project.number).canvas)
+        project.undo()
+        assertEquals(hd, reopened(project.number).canvas)
+        project.redo()
+        assertEquals(square, reopened(project.number).canvas)
+        assertTrue(project.isSaved)
+
+        // A refused edit changes neither the project nor the file.
+        assertThrows(SalepCoreException::class.java) { project.apply(Command.setCanvas(Canvas(17, 16))) }
+        assertEquals(square, project.state.canvas)
+        assertEquals(square, reopened(project.number).canvas)
+        project.close()
+    }
+
+    @Test
+    fun aSaveThatStopsHalfwayKeepsTheOldVersion() {
+        val project = create()
+        project.apply(Command.setCanvas(square))
+        project.close()
+
+        // Do what a save does, but stop in the middle, as if the app was killed.
+        val file = File(root, "${project.number}/project.json")
+        val unfinished = AtomicFile(file).startWrite()
+        unfinished.write("""{"schemaVersion":1,"na""".encodeToByteArray())
+        unfinished.close()
+
+        assertEquals(square, store().list().single().state?.canvas)
+        assertEquals(square, reopened(project.number).canvas)
+        store().open(project.number).use { it.apply(Command.setCanvas(hd)) }
+        assertEquals(hd, reopened(project.number).canvas)
+    }
+
+    @Test
+    fun aFailedSaveIsReportedAndCanBeRepeated() {
+        val project = create()
+        val folder = File(root, project.number.toString())
+        val away = File(root, "away")
+        assertTrue(folder.renameTo(away))
+        folder.writeText("in the way")
+
+        assertThrows(IOException::class.java) { project.apply(Command.setCanvas(square)) }
+        assertEquals("the edit itself still happened", square, project.state.canvas)
+        assertFalse(project.isSaved)
+
+        assertTrue(folder.delete() && away.renameTo(folder))
+        project.save()
+        assertTrue(project.isSaved)
+        assertEquals(square, reopened(project.number).canvas)
+        project.close()
+    }
+
+    @Test
+    fun theListShowsEveryProject() {
+        assertEquals(emptyList<ProjectEntry>(), store().list())
+        create("One").close()
+        create("Two").close()
+        File(root, "1/project.json").setLastModified(1_000_000_000_000)
+        File(root, "2/project.json").setLastModified(1_000_000_060_000)
+        assertEquals(listOf("Two", "One"), store().list().map { it.state?.name })
+        assertEquals(3, store().nextNumber())
+
+        store().rename(1, "First")
+        assertEquals("First", reopened(1).name)
+        assertThrows(SalepCoreException::class.java) { store().rename(1, " ") }
+        assertEquals("First", reopened(1).name)
+    }
+
+    @Test
+    fun damagedAndNewerProjectsAreListedAndLeftAlone() {
+        val contents = mapOf("damaged" to "{", "newer" to """{"schemaVersion":2}""")
+        contents.values.forEach { text ->
+            val number = create().also { it.close() }.number
+            File(root, "$number/project.json").writeText(text)
+        }
+        val entries = store().list().sortedBy { it.number }
+        assertEquals(listOf(null, null), entries.map { it.state })
+        assertEquals(listOf("invalidJson", "unsupportedSchema"), entries.map { it.problem })
+        assertThrows(SalepCoreException::class.java) { store().open(2) }
+        assertEquals(contents.getValue("newer"), File(root, "2/project.json").readText())
+    }
+
+    @Test
+    fun deletingRemovesOnlyThatProject() {
+        create("One").close()
+        create("Two").close()
+        File(root, "1/index").mkdir()
+        File(root, "1/index/2.pts").writeText("data")
+        store().delete(1)
+        assertFalse(File(root, "1").exists())
+        assertEquals(listOf("Two"), store().list().map { it.state?.name })
+    }
+
+    @Test
+    fun whatAnInterruptedCreateOrDeleteLeavesIsRemoved() {
+        create("Keep").close()
+        assertTrue(File(root, "7").mkdir())
+        File(root, "8.deleted/index").mkdirs()
+        File(root, "8.deleted/project.json").writeText("{}")
+        // A folder that still holds something is never removed.
+        File(root, "9/index").mkdirs()
+
+        assertEquals(listOf(1), store().list().map { it.number })
+        assertEquals(listOf("1", "9"), root.list()?.sorted())
+        assertEquals(10, store().nextNumber())
+    }
+
+    @Test
+    fun aRefusedProjectLeavesNothingBehind() {
+        assertThrows(SalepCoreException::class.java) { create(" ") }
+        assertNull(root.list()?.firstOrNull())
+    }
+}

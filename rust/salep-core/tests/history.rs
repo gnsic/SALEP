@@ -14,6 +14,7 @@ use salep_core::{ClipId, Command, Error, FitMode, Placement, Session, VideoFrame
 /// raise `schemaVersion` and add a migration.
 const GOLDEN: &str = r#"{
   "schemaVersion": 1,
+  "name": "Test",
   "timebase": {
     "num": 30000,
     "den": 1001
@@ -80,6 +81,8 @@ fn the_file_format_is_fixed() {
 #[test]
 fn damaged_files_are_refused() {
     let changes = [
+        ("\"name\": \"Test\"", "\"name\": \" \""),
+        ("  \"name\": \"Test\",\n", ""),
         ("\"num\": 30000", "\"num\": 29000"),
         (
             "\"width\": 1920,\n    \"height\": 1080\n  }",
@@ -167,6 +170,12 @@ fn commands_have_a_fixed_json_form() {
         (
             r#"{"type":"rippleDelete","clip":3}"#,
             Command::RippleDelete { clip },
+        ),
+        (
+            r#"{"type":"rename","name":"Trip"}"#,
+            Command::Rename {
+                name: "Trip".to_owned(),
+            },
         ),
         (
             r#"{"type":"setCanvas","width":16,"height":32}"#,
@@ -372,6 +381,66 @@ fn undo_and_redo_report_what_is_possible() {
     })
     .unwrap();
     assert_eq!(flags(&s), (5, true, false));
+}
+
+#[test]
+fn names_are_trimmed_and_checked() {
+    let mut s = new_session((25, 1));
+    let rename = |s: &mut Session, name: &str| {
+        s.apply(&Command::Rename {
+            name: name.to_owned(),
+        })
+    };
+    rename(&mut s, "  Café 🎬 \n").unwrap();
+    assert_eq!(s.project().name, "Café 🎬");
+    // The limit counts characters, not bytes.
+    rename(&mut s, &"é".repeat(100)).unwrap();
+    for bad in ["", " \t ", "two\nlines", "nul\0", &"é".repeat(101)] {
+        assert_eq!(rename(&mut s, bad), Err(Error::InvalidName), "{bad:?}");
+    }
+    s.undo().unwrap();
+    assert_eq!(s.project().name, "Café 🎬");
+
+    let canvas = s.project().canvas;
+    assert_eq!(
+        Session::create(" ", s.timebase(), canvas).err(),
+        Some(Error::InvalidName)
+    );
+}
+
+#[test]
+fn error_codes_are_stable_and_different() {
+    let (asset, clip) = (salep_core::AssetId(1), ClipId(1));
+    let codes = [
+        (Error::InvalidTimebase, "invalidTimebase"),
+        (Error::InvalidName, "invalidName"),
+        (Error::InvalidCanvas, "invalidCanvas"),
+        (Error::InvalidPlacement, "invalidPlacement"),
+        (Error::InvalidRotation, "invalidRotation"),
+        (Error::InvalidAsset(""), "invalidAsset"),
+        (Error::InvalidTimestamps(""), "invalidTimestamps"),
+        (Error::AssetTooShort, "assetTooShort"),
+        (Error::FrameOutOfRange, "frameOutOfRange"),
+        (Error::SourceOutOfRange, "sourceOutOfRange"),
+        (Error::EmptyClip, "emptyClip"),
+        (Error::Overlap(clip), "overlap"),
+        (Error::SplitOutsideClip, "splitOutsideClip"),
+        (Error::UnknownAsset(asset), "unknownAsset"),
+        (Error::UnknownTrack(salep_core::TrackId(1)), "unknownTrack"),
+        (Error::UnknownClip(clip), "unknownClip"),
+        (Error::IndexMismatch(asset), "indexMismatch"),
+        (Error::IndexAlreadyAttached(asset), "indexAlreadyAttached"),
+        (Error::NothingToUndo, "nothingToUndo"),
+        (Error::NothingToRedo, "nothingToRedo"),
+        (Error::InvalidIds, "invalidIds"),
+        (Error::UnsupportedSchema(2), "unsupportedSchema"),
+        (Error::InvalidJson(String::new()), "invalidJson"),
+    ];
+    for (error, code) in &codes {
+        assert_eq!(error.code(), *code);
+    }
+    let different: BTreeSet<_> = codes.iter().map(|(_, code)| code).collect();
+    assert_eq!(different.len(), codes.len());
 }
 
 #[test]

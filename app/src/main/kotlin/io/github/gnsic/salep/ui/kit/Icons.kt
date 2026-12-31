@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package io.github.gnsic.salep.ui.kit
+
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.PathBuilder
+import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.unit.dp
+
+/** Line icons on a 24 by 24 grid. [IconButton] gives them their colour. */
+object Icons {
+    val Back = icon("Back", mirrored = true) {
+        moveTo(20f, 12f)
+        horizontalLineTo(4f)
+        moveTo(11f, 5f)
+        lineTo(4f, 12f)
+        lineTo(11f, 19f)
+    }
+    val More = icon("More", width = 3.5f) {
+        for (y in listOf(5f, 12f, 19f)) {
+            moveTo(12f, y)
+            horizontalLineToRelative(0.01f)
+        }
+    }
+    val Undo = icon("Undo") {
+        moveTo(9f, 5f)
+        lineTo(4f, 10f)
+        lineTo(9f, 15f)
+        moveTo(4f, 10f)
+        horizontalLineTo(15f)
+        arcToRelative(5f, 5f, 0f, isMoreThanHalf = false, isPositiveArc = true, 0f, 10f)
+        horizontalLineTo(11f)
+    }
+    val Redo = icon("Redo") {
+        moveTo(15f, 5f)
+        lineTo(20f, 10f)
+        lineTo(15f, 15f)
+        moveTo(20f, 10f)
+        horizontalLineTo(9f)
+        arcToRelative(5f, 5f, 0f, isMoreThanHalf = false, isPositiveArc = false, 0f, 10f)
+        horizontalLineTo(13f)
+    }
+
+    private fun icon(
+        name: String,
+        mirrored: Boolean = false,
+        width: Float = 2f,
+        lines: PathBuilder.() -> Unit,
+    ): ImageVector =
+        ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f, autoMirror = mirrored)
+            .path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = width,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+                pathBuilder = lines,
+            )
+            .build()
+}

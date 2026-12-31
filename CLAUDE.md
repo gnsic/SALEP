@@ -2,7 +2,7 @@
 
 Precise, offline Android video editor. Rust decides, Kotlin draws and decodes. Read `ARCHITECTURE.md` before changing the data model, the bridge or anything to do with time.
 
-**Status:** milestone M1, the Rust core. The app does not use it yet.
+**Status:** milestone M2, the full bridge, the project list and autosave. Importing video is M3.
 
 ## Commands
 
@@ -23,7 +23,7 @@ cargo test
 ./gradlew connectedDebugAndroidTest # needs a device or emulator
 scripts/verify-apk.sh app/build/outputs/apk/debug/app-debug.apk
 ./gradlew assembleSmoke             # minified release build for x86_64 emulators
-scripts/smoke-test.sh app/build/outputs/apk/smoke/app-smoke.apk # needs an emulator
+scripts/smoke-test.py app/build/outputs/apk/smoke/app-smoke.apk # needs an emulator; kills the app to test autosave
 ```
 
 Emulators need KVM. Without it, as in cloud sessions, rely on CI for `connectedDebugAndroidTest`.
@@ -67,8 +67,12 @@ The app version is written once, in the root `Cargo.toml`. Gradle reads it from 
 ## Kotlin
 
 - No timeline maths. Turn a touch position into a frame number once, then ask Rust.
-- Only `NativeCore` declares `external` functions. When one changes, update its Rust function and the round-trip test in the same commit.
+- Only `NativeCore` declares `external` functions. When one changes, update its Rust function and `app/src/sharedTest/.../NativeCoreTest.kt` in the same commit. That test runs on the desktop and on Android, so it uses no Android classes.
 - Decoding, encoding and file access never run on the main thread.
+- Save an edit before showing it. `SavedProject` does this; never edit a project any other way.
+- Build screens from `ui/kit`: `Button`, `IconButton`, `Choice`, `Field`, `Dialog`, `TopBar`, `Label`. No Material. Add to the kit instead of styling a control inside a screen.
+- Everything touchable is at least 48 dp wide and high (`TouchTarget`). `smoke-test.py` checks this.
+- Keep the greys neutral. Use colour only for meaning, because a tint changes how video looks.
 - No allocation per frame during playback.
 - Preview and export use the same renderer.
 
