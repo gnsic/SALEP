@@ -63,12 +63,14 @@ Timeline positions, clip lengths and offsets into source media are all stored as
 
 ### 2.3 Conversions
 
-With timebase `num/den`, both conversions start from the absolute frame number, use 128-bit intermediates, and round down:
+With timebase `num/den`, both conversions start from the absolute frame number, use signed 128-bit integers (`i128`), and round towards negative infinity:
 
 ```
-microseconds(n) = floor(n * den * 1_000_000 / num)
-samples(n)      = floor(n * den * 48_000    / num)
+microseconds(n) = (n * den * 1_000_000).div_euclid(num)
+samples(n)      = (n * den * 48_000).div_euclid(num)
 ```
+
+**`n` can be negative.** Section 2.5 passes `sourceIn - start`, which is below zero for most clips after the first. Rust's `/` rounds towards zero, so it gives a different answer there: at 29.97 fps, `samples(-1)` is -1601.6 before rounding, which must become **-1602**, not -1601. `div_euclid` is a true floor here because `num` is always positive. Plain `/` is never used for a time conversion, and tests cover negative values.
 
 Durations are never added up, so rounding errors cannot accumulate. For comparison, adding 33,367 µs per frame at 29.97 fps drifts by about 36 ms per hour.
 
@@ -106,10 +108,17 @@ An asset's usable length is the number of `k` values for which `t(k)` falls befo
 Project audio is 48 kHz stereo. For a clip, the source sample at timeline sample `s` is:
 
 ```
-source_sample = s + samples(sourceIn - start)
+source_sample = s + samples(sourceIn - start) - audioLead
+audioLead     = ((audioOriginUs - originUs) * 48_000).div_euclid(1_000_000)
 ```
 
-Splitting or trimming a clip does not change `sourceIn - start`, so **a split you don't move leaves the audio bit-identical**. Calculating each clip's audio start separately would instead cause a one-sample jump at about a third of split points at 29.97 and 59.94 fps. Samples outside the source are silent.
+`source_sample` 0 is the first sample of the asset's audio track. Samples before the start or after the end of that track are silent.
+
+**Audio and video can start at different times.** The tracks in a real MP4 often have different first timestamps. The asset records both: `originUs` for the first video frame and `audioOriginUs` for the first audio sample. Asset time zero is always the first video frame, so `audioLead` is positive when audio starts later and negative when it starts earlier. Ignoring it would put every clip from that file out of sync by a constant amount.
+
+Rust applies this offset inside `resolveAudio`. Kotlin only fetches the sample numbers it is given and never compares audio and video timestamps itself.
+
+**Splits are seamless.** Splitting or trimming a clip changes neither `sourceIn - start` nor `audioLead`, so a split you don't move leaves the audio bit-identical. Calculating each clip's audio start separately would instead cause a one-sample jump at about a third of split points at 29.97 and 59.94 fps.
 
 ## 3. Canvas
 
@@ -123,6 +132,27 @@ Each clip stores its placement relative to the canvas:
 
 Changing the canvas edits one field and no clips, so timing is untouched, every clip re-fits itself, and undo restores the previous size exactly. v0.1.0 exposes Fit and Fill; offset and scale controls arrive in v0.2.
 
+### 3.1 Rotated video
+
+Phones usually store portrait video as landscape pixels plus a rotation tag. An asset therefore records its `width` and `height` **as stored**, and `rotation`, the clockwise turn needed to show it upright: 0, 90, 180 or 270. Rust rejects any other value.
+
+**Rust places the upright picture.** It works out the display size first, and only that size is used for `fit` and `fill`:
+
+```
+display = (height, width) when rotation is 90 or 270
+display = (width, height) when rotation is 0 or 180
+```
+
+A 1920×1080 file tagged 90 is therefore placed as 1080×1920, and exactly fills a 1080×1920 canvas.
+
+**The renderer rotates explicitly, exactly once.** `MediaCodec` can also apply the tag itself, through the `SurfaceTexture` matrix. Doing both would turn the picture twice, so:
+
+1. Set `MediaFormat.KEY_ROTATION` to 0 before configuring the decoder. The `SurfaceTexture` matrix then holds only the decoder's crop and vertical flip.
+2. Draw a quad at the upright rectangle from `resolveVideo`.
+3. Turn the quad's texture coordinates by `rotation`, then apply the `SurfaceTexture` matrix, which is always required.
+
+Preview, filmstrip and export all use this path. M3 tests it with clips tagged 0, 90, 180 and 270 whose four corners are different, so a sideways, mirrored, stretched or double-turned picture fails.
+
 ## 4. Data model
 
 ```json
@@ -135,7 +165,8 @@ Changing the canvas edits one field and no clips, so timing is untouched, every 
     {
       "id": 1, "uri": "content://...", "name": "VID_0001.mp4",
       "originUs": 0, "durationUs": 10010000, "frameCount": 300,
-      "width": 1920, "height": 1080, "rotation": 0, "hasAudio": true
+      "audioOriginUs": 23000,
+      "width": 1920, "height": 1080, "rotation": 90
     }
   ],
   "tracks": [
@@ -151,6 +182,11 @@ Changing the canvas edits one field and no clips, so timing is untouched, every 
   ]
 }
 ```
+
+**Asset fields**
+- `originUs` and `audioOriginUs` are the first video and first audio timestamps exactly as the file stores them. `audioOriginUs` is `null` when there is no audio. See section 2.5.
+- `width` and `height` are the stored size, before `rotation`. See section 3.1.
+- `durationUs` is the length of the video track.
 
 **Always true, checked after every command and on open:**
 - Clips on a track are sorted by `start` and never overlap.
@@ -184,6 +220,18 @@ Each command produces a new immutable project state. Undo and redo move between 
 
 A drag commits once, when the finger lifts, so it is one undo step.
 
+**Timestamp tables are not part of the history.** An open project holds two separate things:
+
+```
+history   the undo and redo states
+indexes   asset ID -> timestamp table
+```
+
+- `assetAdd` and `assetAttachIndex` add a table. Undo and redo never touch `indexes`, so undoing and redoing an import needs no re-indexing.
+- A table can't be matched to the wrong asset, because asset IDs are never reused.
+- Tables stay in memory until `projectClose`, even if their asset can no longer be reached by redo. That costs 8 bytes per source frame.
+- Kotlin follows the same rule on disk: undo never deletes a `.pts` file. Files that `project.json` doesn't mention are removed when the project is next opened, once the old history is gone.
+
 ### 4.3 Snapping
 
 Snap targets are frame 0, the playhead and every clip edge except those of the clip being dragged. When a whole clip moves, both of its edges are tested. The nearest target within the threshold wins, and a tie goes to the earlier frame.
@@ -211,8 +259,8 @@ One Kotlin object, `io.github.gnsic.salep.core.NativeCore`, declares every `exte
 | `projectOpen(json)` | Project handle |
 | `projectSerialize(handle)` | Project file bytes |
 | `projectClose(handle)` | Nothing |
-| `assetAdd(handle, metaJson, timestampsUs)` | New asset ID |
-| `assetAttachIndex(handle, assetId, timestampsUs)` | Nothing; used after opening |
+| `assetAdd(handle, metaJson, timestampsUs)` | New asset ID; the table is kept until the project closes |
+| `assetAttachIndex(handle, assetId, timestampsUs)` | Nothing; used once per asset after opening, never after undo or redo |
 | `apply(handle, commandJson)` | New state |
 | `undo(handle)`, `redo(handle)` | New state |
 | `snapshot(handle)` | Current state |
@@ -224,8 +272,8 @@ One Kotlin object, `io.github.gnsic.salep.core.NativeCore`, declares every `exte
 **State** is JSON: the project plus its length in frames, a revision number, and whether undo and redo are available. A command looks like `{"type":"split","clip":3,"at":120}`.
 
 **Per-frame calls** fill a reused `LongArray`, so playback allocates nothing:
-- `resolveVideo`: asset ID, source frame index, source timestamp in the file, x, y, width and height in 1/256 canvas pixels, and output timestamp. Its status says whether the frame is a picture, a gap or missing media.
-- `resolveAudio`: for each segment, asset ID, timeline sample, source sample and sample count.
+- `resolveVideo`: asset ID, source frame index, source timestamp in the file, x, y, width and height in 1/256 canvas pixels, rotation, and output timestamp. The rectangle is for the upright picture (section 3.1). The status says whether the frame is a picture, a gap or missing media.
+- `resolveAudio`: for each segment, asset ID, timeline sample, source sample and sample count. The source sample counts from the start of the audio track, with the audio/video offset already applied (section 2.5). It can be negative, which means silence.
 
 **Safety rules**
 - Handles are registry IDs, never raw pointers. A closed or invalid handle throws an exception.
@@ -240,7 +288,7 @@ One Kotlin object, `io.github.gnsic.salep.core.NativeCore`, declares every `exte
 - **Exact frame:** seek to the keyframe at or before the target, then decode forward until the timestamp matches. Sequential playback keeps decoding without seeking.
 - **Render:** `MediaCodec` decodes to a `SurfaceTexture`, and OpenGL ES 3.0 draws it onto a canvas-sized framebuffer. Preview and export share this renderer, so they match.
 - **Filmstrip:** thumbnails are cached in memory by asset, source frame and height. The spacing between them is the smallest power of two of frames that fits a thumbnail, down to one per frame at full zoom. Visible thumbnails decode first, and requests that scroll off screen are cancelled.
-- **Audio:** each source is decoded and resampled to 48 kHz stereo by a small built-in resampler.
+- **Audio:** each source is decoded and resampled to 48 kHz stereo by a small built-in resampler. Sample positions count from the start of the audio track, so seeking to a sample gives the same position as playing up to it.
 - **Playback:** `AudioTrack` is the clock. Preview may drop frames to keep up with it.
 - **Export:** H.264 and AAC in MP4, written straight to the file you choose. **Export never drops a frame**; it waits for each one.
 
@@ -262,7 +310,7 @@ One Kotlin object, `io.github.gnsic.salep.core.NativeCore`, declares every `exte
 | APK contents | `scripts/verify-apk.sh` | Local and CI |
 | Real hardware | Manual check on an arm64 phone before each release | You |
 
-Test clips cover constant and variable frame rates and B-frames. Tests read the number from decoded frames, and again from re-decoded exports, so an off-by-one frame fails the build.
+Test clips cover constant and variable frame rates, B-frames, all four rotations, and audio that starts before and after the video. Tests read the number from decoded frames, and again from re-decoded exports, so an off-by-one frame fails the build.
 
 `verify-apk.sh` checks that `lib/<abi>/libsalep_jni.so` exists for exactly the expected ABIs, is built for the right CPU, exports a symbol for every Kotlin `external`, supports 16 KB memory pages, and that the APK requests no permissions.
 
