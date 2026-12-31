@@ -8,7 +8,7 @@ package io.github.gnsic.salep.core
  * refuses. JSON is UTF-8. Section 5 of `ARCHITECTURE.md` describes the values.
  */
 object NativeCore {
-    /** Stands for "no playhead" and "no clip" in [snap]. */
+    /** Stands for "no playhead" and "no clip" in [snap], and for "no track" in [assetAdd]. */
     const val NONE = -1L
 
     /** What [resolveVideo] returns. */
@@ -33,7 +33,11 @@ object NativeCore {
     external fun projectSerialize(project: Long): ByteArray
     external fun projectClose(project: Long)
 
-    external fun assetAdd(project: Long, metaJson: ByteArray, timestampsUs: LongArray): Long
+    /**
+     * Returns the new asset's ID. Unless [appendTo] is [NONE], a clip of the whole video also goes
+     * at the end of that track, in the same undo step.
+     */
+    external fun assetAdd(project: Long, metaJson: ByteArray, timestampsUs: LongArray, appendTo: Long): Long
     external fun assetAttachIndex(project: Long, asset: Long, timestampsUs: LongArray)
 
     external fun apply(project: Long, commandJson: ByteArray): ByteArray

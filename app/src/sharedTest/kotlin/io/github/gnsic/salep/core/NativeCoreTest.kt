@@ -37,7 +37,8 @@ class NativeCoreTest {
     /** In decoding order, which differs from display order when a file has B-frames. */
     private val timestamps = longArrayOf(0, 3, 1, 2, 4, 5, 9, 7, 6, 8).map { it * 40_000 + 1_000 }.toLongArray()
 
-    private fun Long.addAsset(): Long = NativeCore.assetAdd(this, meta.encodeToByteArray(), timestamps)
+    private fun Long.addAsset(appendTo: Long = NativeCore.NONE): Long =
+        NativeCore.assetAdd(this, meta.encodeToByteArray(), timestamps, appendTo)
 
     private fun Long.apply(command: String): String =
         NativeCore.apply(this, command.encodeToByteArray()).decodeToString()
@@ -128,7 +129,10 @@ class NativeCoreTest {
         assertFails("invalidJson") { project.apply("""{"type":"setTimebase","num":30,"den":1}""") }
         assertFails("splitOutsideClip") { project.apply("""{"type":"split","clip":3,"at":5}""") }
         assertFails("unknownClip") { project.apply("""{"type":"deleteClip","clip":9}""") }
-        assertFails("invalidTimestamps") { NativeCore.assetAdd(project, meta.encodeToByteArray(), LongArray(0)) }
+        assertFails("invalidTimestamps") {
+            NativeCore.assetAdd(project, meta.encodeToByteArray(), LongArray(0), NativeCore.NONE)
+        }
+        assertFails("unknownTrack") { project.addAsset(appendTo = 9) }
         assertFails("nothingToRedo") { NativeCore.redo(project) }
         assertFails("bufferTooSmall") { NativeCore.resolveVideo(project, 1, 0, LongArray(8)) }
         assertEquals("a refused call changed the project", before, project.snapshot())
@@ -177,6 +181,20 @@ class NativeCoreTest {
 
         val redone = NativeCore.redo(project).decodeToString()
         assertTrue(""""id":4,"asset":2,"start":7""" in redone)
+    }
+
+    @Test
+    fun anImportCanGoStraightOntoTheTrack() {
+        val project = create()
+        assertEquals(2, project.addAsset(appendTo = 1))
+        assertEquals(4, project.addAsset(appendTo = 1))
+        val state = project.snapshot()
+        assertTrue(state, "\"length\":20,\"revision\":2" in state)
+        assertTrue(state, "{\"id\":5,\"asset\":4,\"start\":10,\"length\":10,\"sourceIn\":0," in state)
+
+        NativeCore.undo(project)
+        val undone = NativeCore.undo(project).decodeToString()
+        assertTrue(undone, "\"canUndo\":false" in undone)
     }
 
     @Test

@@ -5,6 +5,7 @@ import android.util.AtomicFile
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import java.io.IOException
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -86,6 +87,54 @@ class ProjectStoreTest {
         project.save()
         assertTrue(project.isSaved)
         assertEquals(square, reopened(project.number).canvas)
+        project.close()
+    }
+
+    private val index = FrameIndex(LongArray(60) { it * 1_000_000L / 30 }, longArrayOf(0, 1_000_000))
+
+    private fun media(name: String) = JSONObject()
+        .put("uri", "content://test/$name").put("name", name).put("durationUs", 2_000_000)
+        .put("audioOriginUs", JSONObject.NULL).put("width", 320).put("height", 180).put("rotation", 0)
+
+    private fun indexFiles(number: Int) = File(root, "$number/index").list().orEmpty().sorted()
+
+    @Test
+    fun anImportIsOneEditAndIsSavedWithItsIndex() {
+        val project = create()
+        project.import(media("a.mp4"), index)
+        project.import(media("b.mp4"), index)
+        val (first, second) = project.state.assets.map { it.id }
+        assertEquals(listOf("$first.pts", "$second.pts"), indexFiles(project.number))
+        assertEquals(2, reopened(project.number).assets.count { it.hasIndex })
+
+        // The clips follow each other, and undo takes a clip and its video away together.
+        assertEquals(project.state.clips[0].end, project.state.clips[1].start)
+        project.undo()
+        assertEquals(listOf(first), project.state.assets.map { it.id })
+        assertEquals(1, project.state.clips.size)
+        project.redo()
+        assertEquals(2, project.state.clips.size)
+        project.undo()
+        project.close()
+
+        // Nothing can bring the second one back after a restart, so its index goes too.
+        reopened(project.number)
+        assertEquals(listOf("$first.pts"), indexFiles(project.number))
+    }
+
+    @Test
+    fun anIndexThatCannotBeSavedIsSavedLater() {
+        val project = create()
+        val inTheWay = File(root, "${project.number}/index")
+        inTheWay.writeText("not a folder")
+        assertThrows(IOException::class.java) { project.import(media("a.mp4"), index) }
+        assertFalse(project.isSaved)
+        assertEquals("the file never mentions a missing index", 0, reopened(project.number).assets.size)
+
+        inTheWay.delete()
+        project.save()
+        assertTrue(project.isSaved)
+        assertTrue(reopened(project.number).assets.single().hasIndex)
         project.close()
     }
 

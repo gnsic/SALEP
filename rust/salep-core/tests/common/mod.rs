@@ -54,7 +54,7 @@ pub fn only_track(session: &Session) -> TrackId {
 pub fn import(session: &mut Session, frames: i64) -> AssetId {
     let rate = (session.timebase().num(), session.timebase().den());
     let (asset, table) = media(rate, frames);
-    session.add_asset(asset, table).unwrap()
+    session.add_asset(asset, table, None).unwrap()
 }
 
 pub fn insert(

@@ -37,7 +37,7 @@ fn audio_that_starts_late_or_early_is_shifted() {
         let (mut asset, mut table) = media(NTSC_30, 60);
         asset.audio_origin_us = Some(sound);
         table.iter_mut().for_each(|t| *t += video);
-        let asset = s.add_asset(asset, table).unwrap();
+        let asset = s.add_asset(asset, table, None).unwrap();
         insert(&mut s, asset, 0, 60, 0);
         assert_eq!(
             audio(&s, 0, 1)[0].source_sample,
@@ -52,7 +52,7 @@ fn gaps_and_silent_media_have_no_segments() {
     let mut s = new_session((25, 1));
     let (mut silent, table) = media((25, 1), 50);
     silent.audio_origin_us = None;
-    let silent = s.add_asset(silent, table).unwrap();
+    let silent = s.add_asset(silent, table, None).unwrap();
     let asset = import(&mut s, 50);
     insert(&mut s, silent, 0, 10, 0);
     insert(&mut s, asset, 20, 10, 5);
@@ -91,7 +91,7 @@ proptest! {
         let (mut asset, mut table) = media(rate, 2_100);
         asset.audio_origin_us = Some(sound);
         table.iter_mut().for_each(|x| *x += video);
-        let asset = s.add_asset(asset, table).unwrap();
+        let asset = s.add_asset(asset, table, None).unwrap();
         insert(&mut s, asset, start, length, source_in);
 
         let samples = |n: i64| {
@@ -115,7 +115,7 @@ proptest! {
         let (mut asset, mut table) = media(rate, 2_100);
         asset.audio_origin_us = Some(sound);
         table.iter_mut().for_each(|x| *x += video);
-        let asset = s.add_asset(asset, table).unwrap();
+        let asset = s.add_asset(asset, table, None).unwrap();
         let clip = insert(&mut s, asset, start, length, source_in);
 
         let before = heard(&audio(&s, start, start + length));

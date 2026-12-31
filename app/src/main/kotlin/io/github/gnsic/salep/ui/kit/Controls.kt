@@ -5,13 +5,18 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.selectable
@@ -28,26 +33,35 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToLong
 
 private val Corner = RoundedCornerShape(4.dp)
 
@@ -162,6 +176,55 @@ fun Field(label: String, text: TextFieldState, modifier: Modifier = Modifier, di
             },
         )
     }
+}
+
+/**
+ * Chooses a whole number from 0 to [last] by touching or dragging.
+ *
+ * [valueText] is what screen readers say for the number.
+ */
+@Composable
+fun Slider(description: String, value: Long, valueText: String, last: Long, onChange: (Long) -> Unit, modifier: Modifier = Modifier) {
+    val change by rememberUpdatedState(onChange)
+    val inset = 8.dp
+    Spacer(
+        modifier
+            .fillMaxWidth()
+            .height(TouchTarget)
+            .semantics {
+                contentDescription = description
+                stateDescription = valueText
+                progressBarRangeInfo = ProgressBarRangeInfo(value.toFloat(), 0f..maxOf(last, 1).toFloat())
+                setProgress { target ->
+                    change(target.roundToLong().coerceIn(0, last))
+                    true
+                }
+            }
+            .pointerInput(last) {
+                awaitEachGesture {
+                    fun choose(x: Float) {
+                        val share = ((x - inset.toPx()) / (size.width - 2 * inset.toPx())).coerceIn(0f, 1f)
+                        change((share.toDouble() * last).roundToLong())
+                    }
+                    val down = awaitFirstDown()
+                    choose(down.position.x)
+                    down.consume()
+                    drag(down.id) {
+                        choose(it.position.x)
+                        it.consume()
+                    }
+                }
+            }
+            .drawBehind {
+                val start = inset.toPx()
+                val length = size.width - 2 * start
+                val at = start + if (last > 0) (value.toDouble() / last * length).toFloat() else 0f
+                val line = 2.dp.toPx()
+                drawLine(Palette.line, Offset(start, center.y), Offset(start + length, center.y), line)
+                drawLine(Palette.text, Offset(start, center.y), Offset(at, center.y), line)
+                drawCircle(Palette.text, inset.toPx(), Offset(at, center.y))
+            },
+    )
 }
 
 /** The title of a screen, with an optional way back and actions at the end. */

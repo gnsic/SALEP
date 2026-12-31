@@ -28,11 +28,24 @@
     <string name="canvas_size">%1$d × %2$d</string>
     <string name="canvas_button">Canvas %1$s</string>
     <string name="change_canvas">Change canvas</string>
-    <string name="empty_canvas">Empty canvas</string>
     <string name="frame_rate">%1$s fps</string>
     <string name="frame_rate_title">Frame rate</string>
     <string name="frame_rate_explanation">Every cut lands on one of these frames, so you can\'t change this later.</string>
     <string name="create_project">Create project</string>
+
+    <string name="add_video">Add video</string>
+    <string name="reading_video">Reading video</string>
+    <string name="reading_explanation">SALEP notes the time of every frame, so that each cut is exact. %1$d%%</string>
+    <string name="preview">Preview</string>
+    <string name="previous_frame">Previous frame</string>
+    <string name="next_frame">Next frame</string>
+    <string name="position">Position</string>
+    <string name="fit">Fit</string>
+    <string name="fill">Fill</string>
+    <string name="video_missing">This video can\'t be found. It may have been moved, changed or deleted.</string>
+    <string name="video_failed">This phone can\'t show this exact frame.</string>
+    <string name="colors_title">Colours may look wrong</string>
+    <string name="colors_explanation">This is an HDR video, and this phone can\'t convert its colours. You can use it, but it may look pale or dark, also after export.</string>
 
     <string name="back">Back</string>
     <string name="cancel">Cancel</string>
@@ -51,6 +64,12 @@
     <string name="problem_name">Enter a name with 1 to 100 characters.</string>
     <string name="problem_canvas">Width and height must be even numbers from 16 to 16384.</string>
     <string name="problem_encoder">This phone can\'t export video at that size. Choose a smaller one.</string>
+    <string name="problem_not_kept">The app that has this video doesn\'t let SALEP keep using it. Copy the video to this phone first.</string>
+    <string name="problem_unreadable">This video can\'t be read. It may be damaged, moved or deleted.</string>
+    <string name="problem_no_video">There is no video in this file.</string>
+    <string name="problem_unsupported">This phone can\'t play this kind of video.</string>
+    <string name="problem_too_short">This video is shorter than one frame of the project.</string>
+    <string name="problem_timing">The frame times in this video are damaged, so it can\'t be edited exactly.</string>
     <string name="problem_newer">A newer version of SALEP made this project. Update the app to open it.</string>
     <string name="problem_damaged">This project file is damaged and can\'t be opened.</string>
     <string name="problem_storage">The files can\'t be read or written. Check that the phone has free space.</string>

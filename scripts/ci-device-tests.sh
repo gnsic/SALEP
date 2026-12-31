@@ -7,8 +7,11 @@ results=app/build/outputs/androidTest-results/connected
 rm -rf "$results"
 ./gradlew connectedDebugAndroidTest
 # Gradle also succeeds when it finds no tests, so check that these really ran.
-for class in core.NativeCoreTest core.ProjectStoreTest media.VideoEncodersTest; do
+for class in core.NativeCoreTest core.ProjectStoreTest \
+  media.VideoEncodersTest media.VideoFileTest media.ExactFrameTest media.IndexSpeedTest; do
   scripts/require-test.sh "$results" "io.github.gnsic.salep.$class"
 done
+echo "Measurements:"
+adb logcat -d -s SalepTest:I | sed -n 's/.*SalepTest: //p'
 
 scripts/smoke-test.py app/build/outputs/apk/smoke/app-smoke.apk app/build/screenshots

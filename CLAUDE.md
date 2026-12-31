@@ -2,7 +2,7 @@
 
 Precise, offline Android video editor. Rust decides, Kotlin draws and decodes. Read `ARCHITECTURE.md` before changing the data model, the bridge or anything to do with time.
 
-**Status:** milestone M2, the full bridge, the project list and autosave. Importing video is M3.
+**Status:** milestone M3, importing video and the exact preview. The timeline is M4.
 
 ## Commands
 
@@ -24,6 +24,9 @@ cargo test
 scripts/verify-apk.sh app/build/outputs/apk/debug/app-debug.apk
 ./gradlew assembleSmoke             # minified release build for x86_64 emulators
 scripts/smoke-test.py app/build/outputs/apk/smoke/app-smoke.apk # needs an emulator; kills the app to test autosave
+
+# Only to change the test clips. Needs FFmpeg, which the app, the build and CI never use
+scripts/make-fixtures.sh
 ```
 
 Emulators need KVM. Without it, as in cloud sessions, rely on CI for `connectedDebugAndroidTest`.
@@ -70,15 +73,17 @@ The app version is written once, in the root `Cargo.toml`. Gradle reads it from 
 - Only `NativeCore` declares `external` functions. When one changes, update its Rust function and `app/src/sharedTest/.../NativeCoreTest.kt` in the same commit. That test runs on the desktop and on Android, so it uses no Android classes.
 - Decoding, encoding and file access never run on the main thread.
 - Save an edit before showing it. `SavedProject` does this; never edit a project any other way.
-- Build screens from `ui/kit`: `Button`, `IconButton`, `Choice`, `Field`, `Dialog`, `TopBar`, `Label`. No Material. Add to the kit instead of styling a control inside a screen.
+- Build screens from `ui/kit`: `Button`, `IconButton`, `Choice`, `Field`, `Slider`, `Dialog`, `TopBar`, `Label`. No Material. Add to the kit instead of styling a control inside a screen.
 - Everything touchable is at least 48 dp wide and high (`TouchTarget`). `smoke-test.py` checks this.
 - Keep the greys neutral. Use colour only for meaning, because a tint changes how video looks.
 - No allocation per frame during playback.
-- Preview and export use the same renderer.
+- Preview and export use the same renderer: `FrameRenderer` with `CanvasRenderer`.
+- Never seek with a time that is not in `FrameIndex.keyTimes`, and never start H.264 at an open keyframe. `ARCHITECTURE.md` section 6 says why.
+- Never show a frame whose time differs from the one Rust asked for. Say that it can't be shown.
 
 ## Zero bloat
 
-- No FFmpeg, Media3, dependency-injection, navigation, image-loading or JSON libraries.
+- No FFmpeg in the app, the build or CI. No Media3, dependency-injection, navigation, image-loading or JSON libraries.
 - No network code, analytics or crash reporting.
 - **No permissions, not even INTERNET.**
 - A new dependency needs a written reason in the pull request and the owner's approval. This includes test and build dependencies.

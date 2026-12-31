@@ -6,6 +6,7 @@ import java.io.Closeable
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import org.json.JSONObject
 
 /** A project in the list. It has either a [state], or a [problem] that stops it from opening. */
@@ -39,14 +40,16 @@ class ProjectStore(private val root: File) {
         return closeOnFailure(project) {
             val number = nextNumber()
             if (!folder(number).mkdirs()) throw IOException("Cannot create ${folder(number)}")
-            SavedProject(number, project, file(number)).also { it.save() }
+            SavedProject(number, project, file(number), indexes(number)).also { it.save() }
         }
     }
 
     fun open(number: Int): SavedProject {
         val file = file(number)
         val project = Project.open(file.readFully())
-        return closeOnFailure(project) { SavedProject(number, project, file) }
+        return closeOnFailure(project) {
+            SavedProject(number, project, file, indexes(number)).also { it.readIndexes() }
+        }
     }
 
     fun rename(number: Int, name: String) = open(number).use { it.apply(Command.rename(name)) }
@@ -85,6 +88,8 @@ class ProjectStore(private val root: File) {
 
     private fun file(number: Int) = AtomicFile(json(number))
 
+    private fun indexes(number: Int) = File(folder(number), "index")
+
     private inline fun <T> closeOnFailure(project: Project, body: () -> T): T =
         try {
             body()
@@ -106,12 +111,18 @@ class ProjectStore(private val root: File) {
  *
  * When an edit returns, it is already saved. If saving fails, the edit throws [IOException],
  * but it has still happened: [state] is up to date and [save] can be tried again.
+ *
+ * Edits need one thread at a time. [resolveVideo], [index] and [timecode] can be used from any thread.
  */
 class SavedProject internal constructor(
     val number: Int,
     private val project: Project,
     private val file: AtomicFile,
+    private val indexFolder: File,
 ) : Closeable {
+    private val indexes = ConcurrentHashMap<Long, FrameIndex>()
+    private val unsavedIndexes = mutableSetOf<Long>()
+
     var state: ProjectState = project.state()
         private set
 
@@ -124,21 +135,67 @@ class SavedProject internal constructor(
 
     fun redo() = edit { project.redo() }
 
+    /** Adds media and a clip of all of it at the end of the track, as one edit. */
+    fun import(media: JSONObject, index: FrameIndex) = edit {
+        val asset = project.import(media, index, state.track)
+        indexes[asset] = index
+        unsavedIndexes += asset
+        project.state()
+    }
+
+    /** Gives an asset the index it has lost. This is not an edit. */
+    fun restoreIndex(asset: Long, index: FrameIndex) {
+        project.attachIndex(asset, index)
+        indexes[asset] = index
+        unsavedIndexes += asset
+        state = project.state()
+        saveIndexes()
+    }
+
+    /** The index of an asset, or null if it is lost. */
+    fun index(asset: Long): FrameIndex? = indexes[asset]
+
+    /** Fills [out] and returns one of the `VIDEO_` values of [NativeCore]. */
+    fun resolveVideo(track: Long, frame: Long, out: LongArray): Int = project.resolveVideo(track, frame, out)
+
+    fun timecode(frame: Long): String = project.timecode(frame)
+
     fun save() {
         isSaved = false
-        val json = project.serialize()
-        val stream = file.startWrite()
-        try {
-            stream.write(json)
-            // AtomicFile does this too, but only logs a failure.
-            stream.fd.sync()
-        } catch (error: IOException) {
-            file.failWrite(stream)
-            throw error
-        }
-        file.finishWrite(stream)
+        // First, so that a saved project never mentions an index that is not there.
+        saveIndexes()
+        file.replace(project.serialize())
         isSaved = true
     }
+
+    /** Reads what [save] wrote. An index that is damaged can be made again from the video. */
+    internal fun readIndexes() {
+        // These are from imports that were undone, or never saved.
+        val known = state.assets.map { indexFile(it.id).name }
+        indexFolder.listFiles { file -> file.name !in known }?.forEach { it.delete() }
+        for (asset in state.assets) {
+            try {
+                val index = AtomicFile(indexFile(asset.id)).openRead().use(FrameIndex::read)
+                project.attachIndex(asset.id, index)
+                indexes[asset.id] = index
+            } catch (_: IOException) {
+                continue
+            } catch (_: SalepCoreException) {
+                continue
+            }
+        }
+        state = project.state()
+    }
+
+    private fun saveIndexes() {
+        for (asset in unsavedIndexes.toList()) {
+            if (!indexFolder.isDirectory && !indexFolder.mkdirs()) throw IOException("Cannot create $indexFolder")
+            AtomicFile(indexFile(asset)).replace(indexes.getValue(asset).toBytes())
+            unsavedIndexes -= asset
+        }
+    }
+
+    private fun indexFile(asset: Long) = File(indexFolder, "$asset.pts")
 
     override fun close() = project.close()
 
@@ -147,4 +204,18 @@ class SavedProject internal constructor(
         state = change()
         if (state.revision != before || !isSaved) save()
     }
+}
+
+/** Writes all of [bytes], or keeps the old file. */
+private fun AtomicFile.replace(bytes: ByteArray) {
+    val stream = startWrite()
+    try {
+        stream.write(bytes)
+        // AtomicFile does this too, but only logs a failure.
+        stream.fd.sync()
+    } catch (error: IOException) {
+        failWrite(stream)
+        throw error
+    }
+    finishWrite(stream)
 }
