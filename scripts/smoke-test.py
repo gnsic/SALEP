@@ -334,7 +334,7 @@ if __name__ == "__main__":
         main(sys.argv[1], pathlib.Path(sys.argv[2]) if len(sys.argv) == 3 else None)
     except SystemExit as failure:
         if failure.code:
-            log = adb("logcat", "-d", "-t", "300", "AndroidRuntime:E", "DEBUG:F", "*:S", check=False)
+            log = adb("logcat", "-d", "-b", "crash", "-t", "100", check=False)
             print(log.decode(errors="replace"), file=sys.stderr)
             if len(sys.argv) == 3:
                 (pathlib.Path(sys.argv[2]) / "failure.png").write_bytes(adb("exec-out", "screencap -p", check=False))

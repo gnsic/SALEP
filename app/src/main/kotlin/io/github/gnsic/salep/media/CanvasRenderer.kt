@@ -26,8 +26,10 @@ class CanvasRenderer : Closeable {
 
     /** Clears the picture to black, first changing its size if needed. */
     fun begin(canvas: Canvas) {
-        if (canvas != this.canvas) resize(canvas)
+        // Also before resizing: some drivers refuse to delete a picture whose framebuffer is only
+        // bound for reading, as copyToWindow leaves it.
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, framebuffer)
+        if (canvas != this.canvas) resize(canvas)
         GLES30.glViewport(0, 0, canvas.width, canvas.height)
         GLES30.glClearColor(0f, 0f, 0f, 1f)
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
@@ -79,7 +81,6 @@ class CanvasRenderer : Closeable {
         texture = names[0]
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texture)
         GLES30.glTexStorage2D(GLES30.GL_TEXTURE_2D, 1, GLES30.GL_RGBA8, canvas.width, canvas.height)
-        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, framebuffer)
         GLES30.glFramebufferTexture2D(
             GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0, GLES30.GL_TEXTURE_2D, texture, 0,
         )

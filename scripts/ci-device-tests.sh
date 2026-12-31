@@ -8,7 +8,8 @@ rm -rf "$results"
 ./gradlew connectedDebugAndroidTest
 # Gradle also succeeds when it finds no tests, so check that these really ran.
 for class in core.NativeCoreTest core.ProjectStoreTest \
-  media.VideoEncodersTest media.VideoFileTest media.ExactFrameTest media.IndexSpeedTest; do
+  media.VideoEncodersTest media.VideoFileTest media.ExactFrameTest media.PreviewTest \
+  media.IndexSpeedTest; do
   scripts/require-test.sh "$results" "io.github.gnsic.salep.$class"
 done
 echo "Measurements:"
