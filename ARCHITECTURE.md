@@ -1,0 +1,317 @@
+# SALEP architecture
+
+SALEP is a precise, offline Android video editor. Rust owns every editing decision. Kotlin owns the screen and the media hardware.
+
+**Status:** design for review. No application code exists yet.
+
+| Fixed decision | Value |
+|---|---|
+| Application ID and Kotlin namespace | `io.github.gnsic.salep` (permanent) |
+| License | GPL-3.0-or-later |
+| Android support | minSdk 29 (Android 10) |
+| Release ABI | `arm64-v8a` only |
+| Debug ABIs | `arm64-v8a` and `x86_64` (CI emulators need `x86_64`) |
+| UI | Jetpack Compose, with a custom Canvas timeline |
+| Bridge | Hand-written JNI using the `jni` crate |
+
+## 1. Modules
+
+```
+Cargo.toml              Rust workspace
+rust/salep-core/        Pure Rust: time, model, commands, undo, snapping, resolving, JSON
+rust/salep-jni/         Thin cdylib bridge, built as libsalep_jni.so
+app/                    Android app, io.github.gnsic.salep
+  core/                 Kotlin wrapper around the bridge
+  media/                Index, decode, render, audio, export
+  ui/                   Compose screens and the timeline
+scripts/                verify-apk.sh, make-fixtures.sh
+.github/workflows/      ci.yml, release.yml
+```
+
+Dependencies point one way: `ui` → `media` → `core` → `salep-jni` → `salep-core`.
+
+| Question | Decided by |
+|---|---|
+| Where can a clip go? Where does a drag snap? | Rust |
+| Which source frame appears at project frame *n*, and where on the canvas? | Rust |
+| Which audio samples play between two frames? | Rust |
+| How is that frame decoded, drawn, played or encoded? | Kotlin |
+| How many screen pixels wide is a frame at this zoom? | Kotlin |
+
+`salep-core` depends only on `serde` and `serde_json`, plus `proptest` for tests. It has no Android or JNI code, so all editing logic is tested with plain `cargo test`.
+
+## 2. Time
+
+**There are no floating-point numbers in `salep-core`.**
+
+### 2.1 Timebase
+
+The timebase is a reduced fraction, chosen when the project is created:
+
+| Label | Fraction | Label | Fraction |
+|---|---|---|---|
+| 23.976 | 24000/1001 | 30 | 30/1 |
+| 24 | 24/1 | 50 | 50/1 |
+| 25 | 25/1 | 59.94 | 60000/1001 |
+| 29.97 | 30000/1001 | 60 | 60/1 |
+
+It is locked: no command changes it, and Rust rejects any other value.
+
+### 2.2 Everything is a whole number of project frames
+
+Timeline positions, clip lengths and offsets into source media are all stored as integer project frames. A cut between frames is not rejected; it cannot be written down. This is safe because the timebase never changes.
+
+### 2.3 Conversions
+
+With timebase `num/den`, both conversions start from the absolute frame number, use 128-bit intermediates, and round down:
+
+```
+microseconds(n) = floor(n * den * 1_000_000 / num)
+samples(n)      = floor(n * den * 48_000    / num)
+```
+
+Durations are never added up, so rounding errors cannot accumulate. For comparison, adding 33,367 µs per frame at 29.97 fps drifts by about 36 ms per hour.
+
+### 2.4 Which source frame is shown
+
+Phone cameras often record at a variable frame rate, so `time × fps` is not reliable. At import, SALEP builds a sorted table of every frame's real timestamp, shifted so the first frame is at zero.
+
+A clip has a timeline `start`, a `length` and a `sourceIn`. For project frame `n` inside it:
+
+```
+k     = n - start + sourceIn
+t(k)  = (k + 3/7) * den / num seconds
+shown = the last source frame with timestamp <= t(k)
+```
+
+The comparison is done exactly, in integers: `timestamp_us * 7 * num <= (7k + 3) * den * 1_000_000`.
+
+**Why 3/7?** Timestamps in files are rounded. If the sampling point lands exactly on a source frame boundary, that rounding decides which frame wins, and the video stutters. Common frame rates differ by factors of 2, 3 and 5, so sampling at the start, the middle or a third of the way in does hit boundaries. A fraction with 7 underneath does not.
+
+This was checked numerically over 80 source/project rate pairs, 3,000 frames each. The figures are the worst share of wrong frames for any pair:
+
+| Sampling point | Timestamps rounded to nearest µs | 90 kHz timestamps |
+|---|---|---|
+| Start of frame | 33% | 50% |
+| Middle of frame | 33% (includes 60 → 30 fps) | 100% (59.94 → 29.97 fps) |
+| One third in | 20% | 0% |
+| **3/7 in** | **0.3%** | **0.1%** |
+
+"Wrong" means one source frame away from the choice that unrounded timestamps would give. The remaining misses occur only when a whole-number rate meets a 1001-based one, such as a 240 fps clip in a 23.976 fps project. The two rates slowly slide past each other, so no sampling point avoids every boundary. Files with coarse millisecond timestamps, such as WebM, can reach 6% in those cases.
+
+An asset's usable length is the number of `k` values for which `t(k)` falls before the end of its video.
+
+### 2.5 Which audio is heard
+
+Project audio is 48 kHz stereo. For a clip, the source sample at timeline sample `s` is:
+
+```
+source_sample = s + samples(sourceIn - start)
+```
+
+Splitting or trimming a clip does not change `sourceIn - start`, so **a split you don't move leaves the audio bit-identical**. Calculating each clip's audio start separately would instead cause a one-sample jump at about a third of split points at 29.97 and 59.94 fps. Samples outside the source are silent.
+
+## 3. Canvas
+
+The canvas belongs to the project and is independent of every clip. Width and height are even numbers of pixels, from presets (16:9, 9:16, 1:1, 4:5) or custom. The largest size is limited by the device's H.264 encoder.
+
+Each clip stores its placement relative to the canvas:
+
+- `mode`: `fit` (whole picture visible) or `fill` (canvas covered)
+- `offsetX`, `offsetY`: millionths of the canvas width and height
+- `scale`: millionths, applied on top of `mode`
+
+Changing the canvas edits one field and no clips, so timing is untouched, every clip re-fits itself, and undo restores the previous size exactly. v0.1.0 exposes Fit and Fill; offset and scale controls arrive in v0.2.
+
+## 4. Data model
+
+```json
+{
+  "schemaVersion": 1,
+  "timebase": { "num": 30000, "den": 1001 },
+  "canvas": { "width": 1920, "height": 1080 },
+  "nextId": 4,
+  "assets": [
+    {
+      "id": 1, "uri": "content://...", "name": "VID_0001.mp4",
+      "originUs": 0, "durationUs": 10010000, "frameCount": 300,
+      "width": 1920, "height": 1080, "rotation": 0, "hasAudio": true
+    }
+  ],
+  "tracks": [
+    {
+      "id": 2, "kind": "video",
+      "clips": [
+        {
+          "id": 3, "asset": 1, "start": 0, "length": 300, "sourceIn": 0,
+          "placement": { "mode": "fit", "offsetX": 0, "offsetY": 0, "scale": 1000000 }
+        }
+      ]
+    }
+  ]
+}
+```
+
+**Always true, checked after every command and on open:**
+- Clips on a track are sorted by `start` and never overlap.
+- `start >= 0`, `length >= 1`, `sourceIn >= 0`, and `sourceIn + length` fits within the asset.
+- IDs are unique and come from `nextId`, never from random values.
+- `nextId` **does not go back on undo**. Otherwise a new asset could reuse an undone asset's ID and show its cached thumbnails.
+
+The model supports several tracks. v0.1.0 creates one.
+
+### 4.1 Commands
+
+| Command | Effect |
+|---|---|
+| `addAsset` | Registers imported media (sent through `assetAdd`, because it carries the timestamp table) |
+| `insertClip` | Places part of an asset at a frame |
+| `moveClip` | Changes `start` |
+| `trimStart`, `trimEnd` | Moves one edge; the picture under the other frames does not shift |
+| `split` | Cuts one clip into two at a frame |
+| `deleteClip` | Removes a clip and leaves a gap |
+| `rippleDelete` | Removes a clip and closes the gap |
+| `setCanvas` | Changes width and height |
+| `setPlacement` | Changes one clip's placement |
+
+- A command applies fully, or returns a typed error and changes nothing. Overlaps are errors; SALEP never overwrites a clip silently.
+- Gaps render black and silent.
+- The same sequence of commands always produces byte-identical JSON.
+
+### 4.2 Undo and redo
+
+Each command produces a new immutable project state. Undo and redo move between states, so there is no reverse-edit logic to get wrong. Unchanged tracks and assets are shared between states. History is capped at 200 steps and ends when the project closes.
+
+A drag commits once, when the finger lifts, so it is one undo step.
+
+### 4.3 Snapping
+
+Snap targets are frame 0, the playhead and every clip edge except those of the clip being dragged. When a whole clip moves, both of its edges are tested. The nearest target within the threshold wins, and a tie goes to the earlier frame.
+
+### 4.4 Files
+
+```
+files/projects/<n>/project.json      the project
+files/projects/<n>/index/<asset>.pts timestamp table, can be rebuilt from the media
+```
+
+- Every committed edit autosaves. Rust produces the bytes and Kotlin writes them with Android's `AtomicFile`, so a crash leaves either the old or the new version.
+- Older `schemaVersion` values are migrated in Rust. A newer one is refused and the file is left untouched.
+- Source media is referenced, never copied or modified.
+- `android:allowBackup` is `false`, so projects are never uploaded to a cloud backup. Uninstalling the app deletes them.
+
+## 5. FFI contract
+
+One Kotlin object, `io.github.gnsic.salep.core.NativeCore`, declares every `external` function. `System.loadLibrary("salep_jni")` loads them.
+
+| Function | Returns |
+|---|---|
+| `coreVersion()` | Version string, checked at startup |
+| `projectCreate(num, den, width, height)` | Project handle |
+| `projectOpen(json)` | Project handle |
+| `projectSerialize(handle)` | Project file bytes |
+| `projectClose(handle)` | Nothing |
+| `assetAdd(handle, metaJson, timestampsUs)` | New asset ID |
+| `assetAttachIndex(handle, assetId, timestampsUs)` | Nothing; used after opening |
+| `apply(handle, commandJson)` | New state |
+| `undo(handle)`, `redo(handle)` | New state |
+| `snapshot(handle)` | Current state |
+| `snap(handle, frame, length, playhead, threshold, excludeClip)` | Snapped frame |
+| `resolveVideo(handle, frame, out)` | Status; fills `out` |
+| `resolveAudio(handle, startFrame, endFrame, out)` | Segment count; fills `out` |
+| `timecode(handle, frame)` | `HH:MM:SS:FF`, non-drop |
+
+**State** is JSON: the project plus its length in frames, a revision number, and whether undo and redo are available. A command looks like `{"type":"split","clip":3,"at":120}`.
+
+**Per-frame calls** fill a reused `LongArray`, so playback allocates nothing:
+- `resolveVideo`: asset ID, source frame index, source timestamp in the file, x, y, width and height in 1/256 canvas pixels, and output timestamp. Its status says whether the frame is a picture, a gap or missing media.
+- `resolveAudio`: for each segment, asset ID, timeline sample, source sample and sample count.
+
+**Safety rules**
+- Handles are registry IDs, never raw pointers. A closed or invalid handle throws an exception.
+- Every entry point catches panics. Errors and panics become `SalepCoreException` with a stable code.
+- No pixels, audio data or floating-point time cross the bridge.
+- `unsafe` appears only in `salep-jni`.
+- The bridge is thread-safe, because playback resolves frames while the UI edits.
+
+## 6. Media pipeline (Kotlin)
+
+- **Import:** the system file picker with persisted read access, so no storage permission is needed. `MediaExtractor` builds the timestamp table in the background, with progress and cancel.
+- **Exact frame:** seek to the keyframe at or before the target, then decode forward until the timestamp matches. Sequential playback keeps decoding without seeking.
+- **Render:** `MediaCodec` decodes to a `SurfaceTexture`, and OpenGL ES 3.0 draws it onto a canvas-sized framebuffer. Preview and export share this renderer, so they match.
+- **Filmstrip:** thumbnails are cached in memory by asset, source frame and height. The spacing between them is the smallest power of two of frames that fits a thumbnail, down to one per frame at full zoom. Visible thumbnails decode first, and requests that scroll off screen are cancelled.
+- **Audio:** each source is decoded and resampled to 48 kHz stereo by a small built-in resampler.
+- **Playback:** `AudioTrack` is the clock. Preview may drop frames to keep up with it.
+- **Export:** H.264 and AAC in MP4, written straight to the file you choose. **Export never drops a frame**; it waits for each one.
+
+## 7. Privacy and size
+
+- The app requests **no permissions, including INTERNET**, so it cannot send anything anywhere. CI fails if one appears in the merged manifest. The only exception is the private, app-scoped permission that AndroidX adds for its own use.
+- There is no analytics, crash reporting, account, ad or bundled codec library.
+- JSON on the Kotlin side uses Android's built-in `org.json`.
+
+## 8. Testing
+
+| Layer | How | Where |
+|---|---|---|
+| Time, model, commands, undo | Unit and property tests, including the section 2 guarantees | `cargo test` |
+| Bridge, desktop | JVM tests load a desktop build of `salep-jni` | Local and CI |
+| Bridge, Android | The same round trips in an instrumented test | CI emulator |
+| Minified release build | Bridge test on a release build compiled for `x86_64`, because shrinking can break JNI names | CI emulator |
+| Decode and export accuracy | Test clips with a machine-readable frame number in every frame | CI emulator |
+| APK contents | `scripts/verify-apk.sh` | Local and CI |
+| Real hardware | Manual check on an arm64 phone before each release | You |
+
+Test clips cover constant and variable frame rates and B-frames. Tests read the number from decoded frames, and again from re-decoded exports, so an off-by-one frame fails the build.
+
+`verify-apk.sh` checks that `lib/<abi>/libsalep_jni.so` exists for exactly the expected ABIs, is built for the right CPU, exports a symbol for every Kotlin `external`, supports 16 KB memory pages, and that the APK requests no permissions.
+
+## 9. CI and releases
+
+**`ci.yml`**, on every push and pull request: Rust format, lint and tests; debug APK build; APK verification; emulator tests. The APK is kept as a build artifact.
+
+**`release.yml`**, on tags matching `v*`:
+1. Check that the tag, the Android `versionName` and the Cargo version agree.
+2. Run everything in `ci.yml` again.
+3. Build and sign the APK and AAB, verify the signature, and generate SHA-256 checksums.
+4. **Wait for the owner's approval** on the protected `release` environment.
+5. Publish the GitHub Release.
+
+A release therefore needs two approvals from the owner: one before the tag is pushed and one before publishing. The signing key exists only in the owner's backup and in GitHub Secrets. Losing it means existing users can never update.
+
+`versionCode` is `major * 10000 + minor * 100 + patch`, so v0.1.0 is 100.
+
+## 10. Roadmap
+
+### v0.1.0: one track, start to finish
+
+Import, frame-exact editing, canvas changes, filmstrip zoom to single frames, preview with sound, undo, autosave and MP4 export.
+
+| | Milestone | Done when |
+|---|---|---|
+| M0 | Scaffold, license, CI | A real Rust call returns its value inside the APK on an emulator |
+| M1 | Rust core | Section 2 and section 4 guarantees pass as tests |
+| M2 | Full bridge, project list, autosave | A project survives a forced app restart |
+| M3 | Import and exact preview | The frame number read from the preview matches for every test clip |
+| M4 | Timeline | Every command works by touch, down to single-frame zoom |
+| M5 | Playback with audio | Sound and picture stay in sync across cuts |
+| M6 | Export | Re-decoded exports have the exact expected frame at every position |
+| M7 | Release preparation | Signed build passes every check and the owner approves |
+
+Every milestone must also pass `cargo test`, a real APK build, `verify-apk.sh` and the bridge round-trip tests.
+
+### Later
+
+- **v0.2:** second video track, position and scale controls, background export, relinking missing media, clip volume
+- **v0.3:** audio tracks, waveforms, HEVC and HDR
+
+## 11. Known risks
+
+| Risk | Plan |
+|---|---|
+| Indexing long 4K files with `MediaExtractor` may be slow | Measure in M3. If it is too slow, read the MP4 tables directly in Rust. |
+| HDR clips may show wrong colours | Ask the decoder to tone-map on Android 12+. Otherwise warn at import. |
+| AAC encoders add a short delay that could shift exported audio | Measure with a click track in M6 and compensate. |
+| Android's muxer takes microseconds, so some file timestamps are rounded | Accepted. The error is under 1 µs before the muxer's own rounding, and never accumulates. |
+| Leaving the app may stop a v0.1.0 export | Keep the screen on and show a warning. Background export is planned for v0.2. |
+| Decoders vary between phone models | Compare decoded timestamps with the index, and report a mismatch instead of showing a wrong frame. |
