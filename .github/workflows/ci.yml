@@ -1,0 +1,81 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  rust:
+    name: Rust
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+
+  apk:
+    name: APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Use the runner's JDK 21
+        run: echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+      - run: scripts/setup-android.sh
+      - name: Build, lint and run JVM tests
+        run: ./gradlew assembleDebug assembleRelease lintDebug testDebugUnitTest
+      - name: Verify the debug APK
+        run: scripts/verify-apk.sh app/build/outputs/apk/debug/app-debug.apk
+      - name: Verify the unsigned release APK
+        run: scripts/verify-apk.sh app/build/outputs/apk/release/app-release-unsigned.apk
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: salep-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
+  emulator:
+    name: Emulator (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Android 10
+            image: system-images;android-29;default;x86_64
+          - name: Android 17, 16 KB pages
+            image: system-images;android-37.2;google_apis_ps16k;x86_64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Use the runner's JDK 21
+        run: echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+      - name: Allow KVM
+        run: sudo chmod 666 /dev/kvm
+      - run: scripts/setup-android.sh
+      - name: Build
+        run: ./gradlew assembleDebug assembleDebugAndroidTest assembleSmoke
+      - name: Verify the minified x86_64 APK
+        run: scripts/verify-apk.sh app/build/outputs/apk/smoke/app-smoke.apk x86_64
+      - name: Test on the emulator
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: scripts/with-emulator.sh "$IMAGE" scripts/ci-device-tests.sh

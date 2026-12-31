@@ -1,0 +1,108 @@
+name: Release
+
+# Runs only for version tags. The owner approves twice: before the tag is pushed,
+# and again on the protected `release` environment before anything is published.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Check the tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The tag matches the version in Cargo.toml
+        run: |
+          version="$(sed -nE 's/^version = "([^"]+)"$/\1/p' Cargo.toml)"
+          [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "::error::Tag $GITHUB_REF_NAME does not match version $version"; exit 1; }
+      - name: The tagged commit is on main
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::The tagged commit is not on main"; exit 1; }
+      - name: The release environment needs a reviewer
+        # GitHub creates a missing environment with no protection, which would skip the approval.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          reviewers="$(gh api "repos/$GITHUB_REPOSITORY/environments/release" \
+            --jq '[.protection_rules[] | select(.type == "required_reviewers")] | length' || echo 0)"
+          [ "$reviewers" = 1 ] || { echo "::error::Add a required reviewer to the 'release' environment first"; exit 1; }
+
+  ci:
+    name: CI
+    needs: check
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    name: Build and sign
+    needs: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Use the runner's JDK 21
+        run: echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+      - run: scripts/setup-android.sh
+      - name: Build the signed APK and AAB
+        env:
+          KEYSTORE_BASE64: ${{ secrets.SALEP_KEYSTORE_BASE64 }}
+          SALEP_KEYSTORE_PASSWORD: ${{ secrets.SALEP_KEYSTORE_PASSWORD }}
+          SALEP_KEY_ALIAS: ${{ secrets.SALEP_KEY_ALIAS }}
+          SALEP_KEY_PASSWORD: ${{ secrets.SALEP_KEY_PASSWORD }}
+          SALEP_KEYSTORE_FILE: ${{ runner.temp }}/release.keystore
+        run: |
+          [ -n "$KEYSTORE_BASE64" ] || { echo "::error::The signing secrets are missing"; exit 1; }
+          trap 'rm -f "$SALEP_KEYSTORE_FILE"' EXIT
+          base64 --decode <<< "$KEYSTORE_BASE64" > "$SALEP_KEYSTORE_FILE"
+          # The configuration cache would write the passwords to disk.
+          ./gradlew --no-configuration-cache assembleRelease bundleRelease
+      - name: Verify and collect
+        run: |
+          apk=app/build/outputs/apk/release/app-release.apk
+          scripts/verify-apk.sh "$apk"
+          build_tools="$(sed -nE 's/^buildTools = "([^"]+)"$/\1/p' gradle/libs.versions.toml)"
+          "$ANDROID_HOME/build-tools/$build_tools/apksigner" verify --verbose --print-certs "$apk"
+          mkdir dist
+          cp "$apk" "dist/salep-$GITHUB_REF_NAME-arm64-v8a.apk"
+          cp app/build/outputs/bundle/release/app-release.aab "dist/salep-$GITHUB_REF_NAME.aab"
+          cd dist && sha256sum salep-* | tee SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    name: Publish
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Download the approved files
+        run: |
+          gh run download "$GITHUB_RUN_ID" --name release --dir dist
+          cd dist && sha256sum --check SHA256SUMS
+      - name: Create the GitHub Release
+        run: gh release create "$GITHUB_REF_NAME" --verify-tag --title "SALEP $GITHUB_REF_NAME" --generate-notes dist/*
