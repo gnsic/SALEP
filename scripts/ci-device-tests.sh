@@ -6,7 +6,9 @@ cd "$(dirname "$0")/.."
 results=app/build/outputs/androidTest-results/connected
 rm -rf "$results"
 ./gradlew connectedDebugAndroidTest
-# Gradle also succeeds when it finds no tests, so check that the bridge test really ran.
-scripts/require-test.sh "$results" io.github.gnsic.salep.core.NativeCoreTest
+# Gradle also succeeds when it finds no tests, so check that these really ran.
+for class in core.NativeCoreTest core.ProjectStoreTest media.VideoEncodersTest; do
+  scripts/require-test.sh "$results" "io.github.gnsic.salep.$class"
+done
 
-scripts/smoke-test.sh app/build/outputs/apk/smoke/app-smoke.apk
+scripts/smoke-test.py app/build/outputs/apk/smoke/app-smoke.apk app/build/screenshots

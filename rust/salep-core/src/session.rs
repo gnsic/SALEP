@@ -23,6 +23,7 @@ const UNDO_STEPS: usize = 200;
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ProjectFile {
     schema_version: u32,
+    name: String,
     timebase: Timebase,
     canvas: Canvas,
     next_id: u64,
@@ -78,13 +79,14 @@ pub struct Session {
 
 impl Session {
     /// Starts a new project with one empty video track.
-    pub fn create(timebase: Timebase, canvas: Canvas) -> Result<Self, Error> {
+    pub fn create(name: &str, timebase: Timebase, canvas: Canvas) -> Result<Self, Error> {
         let track = Track {
             id: TrackId(1),
             kind: TrackKind::Video,
             clips: Vec::new(),
         };
         let project = Project {
+            name: name.trim().to_owned(),
             canvas,
             assets: Vec::new(),
             tracks: vec![Arc::new(track)],
@@ -100,6 +102,7 @@ impl Session {
         }
         let file: ProjectFile = serde_json::from_slice(json)?;
         let project = Project {
+            name: file.name,
             canvas: file.canvas,
             assets: file.assets,
             tracks: file.tracks,
@@ -123,6 +126,7 @@ impl Session {
     fn file(&self) -> ProjectFile {
         ProjectFile {
             schema_version: SCHEMA_VERSION,
+            name: self.current.name.clone(),
             timebase: self.timebase,
             canvas: self.current.canvas,
             next_id: self.next_id,

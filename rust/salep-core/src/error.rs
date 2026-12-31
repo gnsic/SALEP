@@ -8,6 +8,7 @@ use crate::model::{AssetId, ClipId, TrackId};
 #[allow(missing_docs)] // Each variant is explained by its message below.
 pub enum Error {
     InvalidTimebase,
+    InvalidName,
     InvalidCanvas,
     InvalidPlacement,
     InvalidRotation,
@@ -32,10 +33,42 @@ pub enum Error {
     InvalidJson(String),
 }
 
+impl Error {
+    /// A fixed name for the kind of error. The app uses it to choose its own words.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::InvalidTimebase => "invalidTimebase",
+            Self::InvalidName => "invalidName",
+            Self::InvalidCanvas => "invalidCanvas",
+            Self::InvalidPlacement => "invalidPlacement",
+            Self::InvalidRotation => "invalidRotation",
+            Self::InvalidAsset(_) => "invalidAsset",
+            Self::InvalidTimestamps(_) => "invalidTimestamps",
+            Self::AssetTooShort => "assetTooShort",
+            Self::FrameOutOfRange => "frameOutOfRange",
+            Self::SourceOutOfRange => "sourceOutOfRange",
+            Self::EmptyClip => "emptyClip",
+            Self::Overlap(_) => "overlap",
+            Self::SplitOutsideClip => "splitOutsideClip",
+            Self::UnknownAsset(_) => "unknownAsset",
+            Self::UnknownTrack(_) => "unknownTrack",
+            Self::UnknownClip(_) => "unknownClip",
+            Self::IndexMismatch(_) => "indexMismatch",
+            Self::IndexAlreadyAttached(_) => "indexAlreadyAttached",
+            Self::NothingToUndo => "nothingToUndo",
+            Self::NothingToRedo => "nothingToRedo",
+            Self::InvalidIds => "invalidIds",
+            Self::UnsupportedSchema(_) => "unsupportedSchema",
+            Self::InvalidJson(_) => "invalidJson",
+        }
+    }
+}
+
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidTimebase => write!(f, "this frame rate is not supported"),
+            Self::InvalidName => write!(f, "a name must have 1 to 100 characters on one line"),
             Self::InvalidCanvas => {
                 write!(f, "canvas sides must be even and from 16 to 16384 pixels")
             }

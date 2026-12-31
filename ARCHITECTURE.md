@@ -2,7 +2,7 @@
 
 SALEP is a precise, offline Android video editor. Rust owns every editing decision. Kotlin owns the screen and the media hardware.
 
-**Status:** milestone M1 (Rust core). The app does not use it yet.
+**Status:** milestone M2 (bridge, project list and autosave). Importing video is M3.
 
 | Fixed decision | Value |
 |---|---|
@@ -21,9 +21,10 @@ Cargo.toml              Rust workspace
 rust/salep-core/        Pure Rust: time, model, commands, undo, snapping, resolving, JSON
 rust/salep-jni/         Thin cdylib bridge, built as libsalep_jni.so
 app/                    Android app, io.github.gnsic.salep
-  core/                 Kotlin wrapper around the bridge
+  core/                 Kotlin wrapper around the bridge, and the project files
   media/                Index, decode, render, audio, export
   ui/                   Compose screens and the timeline
+  ui/kit/               Controls, dialogs, icons and colours that every screen uses
 scripts/                verify-apk.sh, make-fixtures.sh
 .github/workflows/      ci.yml, release.yml
 ```
@@ -122,7 +123,7 @@ Rust applies this offset inside `resolveAudio`. Kotlin only fetches the sample n
 
 ## 3. Canvas
 
-The canvas belongs to the project and is independent of every clip. Width and height are even numbers of pixels, from presets (16:9, 9:16, 1:1, 4:5) or custom. Rust accepts sides from 16 to 16,384 pixels; the app offers only sizes the device's H.264 encoder supports.
+The canvas belongs to the project and is independent of every clip. Width and height are even numbers of pixels, from presets (16:9, 9:16, 1:1, 4:5) or custom. Rust accepts sides from 16 to 16,384 pixels; the app also refuses sizes that the phone's H.264 encoders can't export in either orientation (section 6). Presets have a short side of 1080, or 720 on phones that can't export 1080.
 
 Each clip stores its placement relative to the canvas:
 
@@ -160,6 +161,7 @@ Preview, filmstrip and export all use this path. M3 tests it with clips tagged 0
 ```json
 {
   "schemaVersion": 1,
+  "name": "Beach trip",
   "timebase": { "num": 30000, "den": 1001 },
   "canvas": { "width": 1920, "height": 1080 },
   "nextId": 4,
@@ -185,6 +187,8 @@ Preview, filmstrip and export all use this path. M3 tests it with clips tagged 0
 }
 ```
 
+`name` is what the project list shows: 1 to 100 characters on one line, without spaces around it.
+
 **Asset fields**
 - `originUs` and `audioOriginUs` are the first video and first audio timestamps exactly as the file stores them. Rust works out `originUs` and `frameCount` from the timestamp table. `audioOriginUs` is `null` when there is no audio. See section 2.5.
 - `width` and `height` are the stored size, before `rotation`. See section 3.1.
@@ -209,6 +213,7 @@ The model supports several tracks. v0.1.0 creates one.
 | `split` | Cuts one clip into two at a frame |
 | `deleteClip` | Removes a clip and leaves a gap |
 | `rippleDelete` | Removes a clip and moves later clips on its track earlier by its length. Gaps that were already there stay. |
+| `rename` | Changes the project's name |
 | `setCanvas` | Changes width and height |
 | `setPlacement` | Changes one clip's placement |
 
@@ -247,6 +252,10 @@ files/projects/<n>/index/<asset>.pts timestamps as read from the media, so it ca
 ```
 
 - Every committed edit autosaves. Rust produces the bytes and Kotlin writes them with Android's `AtomicFile`, so a crash leaves either the old or the new version.
+- **An edit is saved before it is shown.** Edits, undo and redo run on one background thread: change the project in Rust, write the file, then update the screen. If you can see an edit, it survives the app being killed. M4 measures what this costs while dragging.
+- If a save fails, for example because the phone is full, the edit stays in memory, the editor says it isn't saved and offers to save again. Leaving asks first.
+- Deleting renames the folder to `<n>.deleted` first, so an interrupted delete is finished the next time the list is read.
+- A project that is damaged or was made by a newer version stays in the list with the reason, and its file is not touched.
 - Older `schemaVersion` values are migrated in Rust. A newer one is refused and the file is left untouched.
 - Source media is referenced, never copied or modified.
 - Cloud backup is off (`allowBackup` and `dataExtractionRules`), so projects are never uploaded. Moving directly to a new phone still copies them. Uninstalling the app deletes them.
@@ -258,7 +267,7 @@ One Kotlin object, `io.github.gnsic.salep.core.NativeCore`, declares every `exte
 | Function | Returns |
 |---|---|
 | `coreVersion()` | Version string, checked at startup |
-| `projectCreate(num, den, width, height)` | Project handle |
+| `projectCreate(name, num, den, width, height)` | Project handle |
 | `projectOpen(json)` | Project handle |
 | `projectSerialize(handle)` | Project file bytes |
 | `projectClose(handle)` | Nothing |
@@ -267,10 +276,12 @@ One Kotlin object, `io.github.gnsic.salep.core.NativeCore`, declares every `exte
 | `apply(handle, commandJson)` | New state |
 | `undo(handle)`, `redo(handle)` | New state |
 | `snapshot(handle)` | Current state |
-| `snap(handle, frame, length, playhead, threshold, excludeClip)` | Snapped frame |
-| `resolveVideo(handle, frame, out)` | Status; fills `out` |
-| `resolveAudio(handle, startFrame, endFrame, out)` | Segment count; fills `out` |
+| `snap(handle, frame, length, playhead, threshold, excludeClip)` | Snapped frame. `NONE` (-1) means no playhead or no clip. |
+| `resolveVideo(handle, track, frame, out)` | Status; fills `out` |
+| `resolveAudio(handle, track, startFrame, endFrame, out)` | Segment count; fills `out` if it is large enough for all of them |
 | `timecode(handle, frame)` | `HH:MM:SS:FF`, non-drop |
+
+All JSON crosses as UTF-8 bytes, because JNI strings store emoji differently.
 
 **State** is JSON: the project plus its length in frames, a revision number, whether undo and redo are available, and, for each asset, its usable length and whether its timestamp table is attached. A command looks like `{"type":"split","clip":3,"at":120}`.
 
@@ -280,7 +291,7 @@ One Kotlin object, `io.github.gnsic.salep.core.NativeCore`, declares every `exte
 
 **Safety rules**
 - Handles are registry IDs, never raw pointers. A closed or invalid handle throws an exception.
-- Every entry point catches panics. Errors and panics become `SalepCoreException` with a stable code.
+- Every entry point catches panics. Errors and panics become `SalepCoreException` with a stable code. After a panic, that project refuses further calls, so a half-changed state is never saved over a good file.
 - No pixels, audio data or floating-point time cross the bridge.
 - `unsafe` appears only in `salep-jni`.
 - The bridge is thread-safe, because playback resolves frames while the UI edits.
@@ -293,7 +304,7 @@ One Kotlin object, `io.github.gnsic.salep.core.NativeCore`, declares every `exte
 - **Filmstrip:** thumbnails are cached in memory by asset, source frame and height. The spacing between them is the smallest power of two of frames that fits a thumbnail, down to one per frame at full zoom. Visible thumbnails decode first, and requests that scroll off screen are cancelled.
 - **Audio:** each source is decoded and resampled to 48 kHz stereo by a small built-in resampler. Sample positions count from the start of the audio track, so seeking to a sample gives the same position as playing up to it.
 - **Playback:** `AudioTrack` is the clock. Preview may drop frames to keep up with it.
-- **Export:** H.264 and AAC in MP4, written straight to the file you choose. **Export never drops a frame**; it waits for each one.
+- **Export:** H.264 and AAC in MP4, written straight to the file you choose. **Export never drops a frame**; it waits for each one. Some encoders accept only landscape sizes, such as 1920×1088 at most. For a portrait canvas, export then encodes the picture on its side and marks the file as rotated with `MediaMuxer.setOrientationHint`, so it plays upright. M6 tests this on Android 10, whose emulator has such an encoder.
 
 ## 7. Privacy and size
 
@@ -306,9 +317,10 @@ One Kotlin object, `io.github.gnsic.salep.core.NativeCore`, declares every `exte
 | Layer | How | Where |
 |---|---|---|
 | Time, model, commands, undo | Unit and property tests, including the section 2 guarantees | `cargo test` |
-| Bridge, desktop | JVM tests load a desktop build of `salep-jni` | Local and CI |
-| Bridge, Android | The same round trips in an instrumented test | CI emulator |
-| Minified release build | The `smoke` build type is the release build compiled for `x86_64`. CI opens it and checks that the screen shows the version returned by Rust, because shrinking can break JNI names. | CI emulator |
+| Bridge, desktop | `NativeCoreTest` calls every function in a desktop build of `salep-jni` | Local and CI |
+| Bridge, Android | The same test file, on Android | CI emulator |
+| Autosave | `ProjectStoreTest` stops a save halfway, makes one fail, and opens damaged files | CI emulator |
+| Minified release build | The `smoke` build type is the release build compiled for `x86_64`. `smoke-test.py` uses it like a person: it creates, edits, undoes, renames and deletes a project, and kills the app right after an edit, an undo, a rename and a delete to check that nothing is lost. It also makes Rust refuse a size, because shrinking can break JNI names and exceptions, and measures every touch target. | CI emulator |
 | Decode and export accuracy | Test clips with a machine-readable frame number in every frame | CI emulator |
 | APK contents | `scripts/verify-apk.sh` | Local and CI |
 | Real hardware | Manual check on an arm64 phone before each release | You |

@@ -1,0 +1,283 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package io.github.gnsic.salep.core
+
+import io.github.gnsic.salep.BuildConfig
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
+import org.junit.After
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * Calls every function in [NativeCore] with the real Rust library.
+ *
+ * The same file runs on this computer's JVM and on Android, so it uses no Android classes.
+ */
+class NativeCoreTest {
+    private val opened = mutableListOf<Long>()
+
+    @After
+    fun closeProjects() = opened.forEach(NativeCore::projectClose)
+
+    /** A 25 fps project: one frame is 40,000 µs and 1,920 samples. */
+    private fun create(name: String = "Test"): Long =
+        NativeCore.projectCreate(name, 25, 1, 1080, 1920).also(opened::add)
+
+    private fun open(json: ByteArray): Long = NativeCore.projectOpen(json).also(opened::add)
+
+    /** Ten frames of sideways video starting at 1,000 µs, with audio 20,000 µs later. */
+    private val meta =
+        """{"uri":"content://1","name":"a.mp4","durationUs":400000,"audioOriginUs":21000,""" +
+            """"width":1920,"height":1080,"rotation":90}"""
+
+    /** In decoding order, which differs from display order when a file has B-frames. */
+    private val timestamps = longArrayOf(0, 3, 1, 2, 4, 5, 9, 7, 6, 8).map { it * 40_000 + 1_000 }.toLongArray()
+
+    private fun Long.addAsset(): Long = NativeCore.assetAdd(this, meta.encodeToByteArray(), timestamps)
+
+    private fun Long.apply(command: String): String =
+        NativeCore.apply(this, command.encodeToByteArray()).decodeToString()
+
+    private fun Long.snapshot(): String = NativeCore.snapshot(this).decodeToString()
+
+    /** Track 1, asset 2, and clip 3 on frames 5 to 9, starting at the third source frame. */
+    private fun edited(): Long = create().also {
+        assertEquals(2, it.addAsset())
+        it.apply("""{"type":"insertClip","track":1,"asset":2,"start":5,"length":5,"sourceIn":2}""")
+    }
+
+    private fun assertFails(code: String, call: () -> Unit) {
+        val error = assertThrows(SalepCoreException::class.java) { call() }
+        assertEquals(code, error.code)
+        assertTrue("no message for $code", !error.message.isNullOrBlank())
+    }
+
+    @Test
+    fun coreVersionMatchesTheApp() {
+        assertEquals(BuildConfig.VERSION_NAME, NativeCore.coreVersion())
+    }
+
+    @Test
+    fun aNewProjectHasTheExpectedFile() {
+        val expected = """
+            {
+              "schemaVersion": 1,
+              "name": "Test",
+              "timebase": {
+                "num": 25,
+                "den": 1
+              },
+              "canvas": {
+                "width": 1080,
+                "height": 1920
+              },
+              "nextId": 2,
+              "assets": [],
+              "tracks": [
+                {
+                  "id": 1,
+                  "kind": "video",
+                  "clips": []
+                }
+              ]
+            }
+
+        """.trimIndent()
+        assertEquals(expected, NativeCore.projectSerialize(create()).decodeToString())
+    }
+
+    @Test
+    fun textSurvivesTheBridge() {
+        // Emoji and U+0000 are stored differently in JNI strings and in UTF-8.
+        val name = "Café 日本 🎬"
+        assertTrue(""""name":"$name"""" in create(name).snapshot())
+        assertFails("invalidName") { create("a\u0000b") }
+
+        val project = create()
+        assertTrue(""""name":"$name"""" in project.apply("""{"type":"rename","name":"$name"}"""))
+        val json = NativeCore.projectSerialize(project)
+        assertArrayEquals(json, NativeCore.projectSerialize(open(json)))
+    }
+
+    @Test
+    fun onlySupportedFrameRatesAreAccepted() {
+        for (rate in Timebase.entries) {
+            val project = NativeCore.projectCreate("Test", rate.num, rate.den, 1920, 1080).also(opened::add)
+            assertTrue(""""timebase":{"num":${rate.num},"den":${rate.den}}""" in project.snapshot())
+        }
+        assertEquals(8, Timebase.entries.size)
+        for ((num, den) in listOf(12 to 1, 0 to 0, -25 to -1, 30 to 0)) {
+            assertFails("invalidTimebase") { NativeCore.projectCreate("Test", num, den, 1920, 1080) }
+        }
+    }
+
+    @Test
+    fun badInputBecomesATypedException() {
+        assertFails("invalidCanvas") { NativeCore.projectCreate("Test", 25, 1, 17, 1080) }
+        assertFails("invalidCanvas") { NativeCore.projectCreate("Test", 25, 1, -2, 1080) }
+        assertFails("invalidJson") { NativeCore.projectOpen(ByteArray(0)) }
+        assertFails("invalidJson") { NativeCore.projectOpen(byteArrayOf(-1, -2)) }
+        assertFails("unsupportedSchema") { NativeCore.projectOpen("""{"schemaVersion":2}""".encodeToByteArray()) }
+
+        val project = edited()
+        val before = project.snapshot()
+        assertFails("invalidJson") { project.apply("""{"type":"setTimebase","num":30,"den":1}""") }
+        assertFails("splitOutsideClip") { project.apply("""{"type":"split","clip":3,"at":5}""") }
+        assertFails("unknownClip") { project.apply("""{"type":"deleteClip","clip":9}""") }
+        assertFails("invalidTimestamps") { NativeCore.assetAdd(project, meta.encodeToByteArray(), LongArray(0)) }
+        assertFails("nothingToRedo") { NativeCore.redo(project) }
+        assertFails("bufferTooSmall") { NativeCore.resolveVideo(project, 1, 0, LongArray(8)) }
+        assertEquals("a refused call changed the project", before, project.snapshot())
+
+        val overlap = assertThrows(SalepCoreException::class.java) {
+            project.apply("""{"type":"insertClip","track":1,"asset":2,"start":9,"length":1,"sourceIn":0}""")
+        }
+        assertEquals("overlap" to "clip 3 is in the way", overlap.code to overlap.message)
+    }
+
+    @Test
+    fun aClosedProjectCannotBeUsed() {
+        val closed = NativeCore.projectCreate("Test", 25, 1, 1920, 1080)
+        NativeCore.projectClose(closed)
+        val next = create()
+        assertNotEquals("a handle was used twice", closed, next)
+        for (handle in listOf(closed, 0L, -1L, Long.MAX_VALUE)) {
+            assertFails("unknownProject") { NativeCore.projectSerialize(handle) }
+            assertFails("unknownProject") { NativeCore.snapshot(handle) }
+            assertFails("unknownProject") { NativeCore.undo(handle) }
+            assertFails("unknownProject") { NativeCore.resolveVideo(handle, 1, 0, LongArray(9)) }
+            assertFails("unknownProject") { NativeCore.projectClose(handle) }
+        }
+        next.snapshot()
+    }
+
+    @Test
+    fun undoAndRedoReturnTheNewState() {
+        val project = edited()
+        val before = project.snapshot()
+        assertTrue(""""canUndo":true,"canRedo":false""" in before)
+        val file = NativeCore.projectSerialize(project)
+
+        val split = project.apply("""{"type":"split","clip":3,"at":7}""")
+        assertEquals(split, project.snapshot())
+        assertTrue(""""id":4,"asset":2,"start":7,"length":3,"sourceIn":4""" in split)
+
+        val undone = NativeCore.undo(project).decodeToString()
+        assertEquals(undone, project.snapshot())
+        assertTrue(""""canUndo":true,"canRedo":true""" in undone)
+        // Everything is back except nextId, which never goes down.
+        assertEquals(
+            file.decodeToString().replace("\"nextId\": 4", "\"nextId\": 5"),
+            NativeCore.projectSerialize(project).decodeToString(),
+        )
+
+        val redone = NativeCore.redo(project).decodeToString()
+        assertTrue(""""id":4,"asset":2,"start":7""" in redone)
+    }
+
+    @Test
+    fun videoFramesAreResolved() {
+        val project = edited()
+        val out = LongArray(NativeCore.VIDEO_VALUES) { -7 }
+
+        assertEquals(NativeCore.VIDEO_GAP, NativeCore.resolveVideo(project, 1, 4, out))
+        assertArrayEquals(longArrayOf(0, 0, 0, 0, 0, 0, 0, 0, 160_000), out)
+
+        // Frame 7 is two frames into a clip that skips two. The sideways file fills the
+        // upright canvas, measured in 1/256 pixels.
+        val picture = longArrayOf(2, 4, 161_000, 0, 0, 1080 * 256, 1920 * 256, 90, 280_000)
+        assertEquals(NativeCore.VIDEO_PICTURE, NativeCore.resolveVideo(project, 1, 7, out))
+        assertArrayEquals(picture, out)
+
+        // A project that was just opened has no timestamp tables.
+        val reopened = open(NativeCore.projectSerialize(project))
+        assertTrue(""""hasIndex":false""" in reopened.snapshot())
+        assertEquals(NativeCore.VIDEO_MISSING, NativeCore.resolveVideo(reopened, 1, 7, out))
+        assertArrayEquals(longArrayOf(2, 0, 0, 0, 0, 0, 0, 0, 280_000), out)
+        assertFails("indexMismatch") { NativeCore.assetAttachIndex(reopened, 2, longArrayOf(1_000)) }
+        NativeCore.assetAttachIndex(reopened, 2, timestamps)
+        assertFails("indexAlreadyAttached") { NativeCore.assetAttachIndex(reopened, 2, timestamps) }
+        assertEquals(NativeCore.VIDEO_PICTURE, NativeCore.resolveVideo(reopened, 1, 7, out))
+        assertArrayEquals(picture, out)
+
+        assertFails("unknownTrack") { NativeCore.resolveVideo(project, 9, 0, out) }
+        assertFails("frameOutOfRange") { NativeCore.resolveVideo(project, 1, -1, out) }
+    }
+
+    @Test
+    fun audioIsResolvedAcrossACut() {
+        val project = edited()
+        val out = LongArray(2 * NativeCore.AUDIO_VALUES) { -7 }
+
+        // The clip is 5 frames of 1,920 samples. Its source starts at
+        // 9600 + samples(2 - 5) - 960 = 2880.
+        assertEquals(1, NativeCore.resolveAudio(project, 1, 0, 20, out))
+        assertArrayEquals(longArrayOf(2, 9600, 2880, 9600, -7, -7, -7, -7), out)
+
+        project.apply("""{"type":"split","clip":3,"at":7}""")
+        assertEquals(2, NativeCore.resolveAudio(project, 1, 0, 20, out))
+        assertArrayEquals(longArrayOf(2, 9600, 2880, 3840, 2, 13_440, 6720, 5760), out)
+
+        // Too small: it still says how many there are, and writes nothing.
+        val small = LongArray(7) { -7 }
+        assertEquals(2, NativeCore.resolveAudio(project, 1, 0, 20, small))
+        assertArrayEquals(LongArray(7) { -7 }, small)
+
+        assertEquals(0, NativeCore.resolveAudio(project, 1, 0, 5, out))
+        assertFails("frameOutOfRange") { NativeCore.resolveAudio(project, 1, 5, 4, out) }
+    }
+
+    @Test
+    fun dragsSnap() {
+        val project = edited()
+        val none = NativeCore.NONE
+        assertEquals(5, NativeCore.snap(project, 6, 0, none, 2, none))
+        assertEquals(20, NativeCore.snap(project, 20, 0, none, 2, none))
+        assertEquals(21, NativeCore.snap(project, 20, 0, 21, 2, none))
+        // The end of a 3-frame clip lands on frame 5.
+        assertEquals(2, NativeCore.snap(project, 3, 3, none, 2, none))
+        // A clip does not snap to itself.
+        assertEquals(6, NativeCore.snap(project, 6, 0, none, 2, 3))
+        assertFails("frameOutOfRange") { NativeCore.snap(project, 6, 0, none, -1, none) }
+    }
+
+    @Test
+    fun timecodeCountsFrames() {
+        assertEquals("01:00:01:24", NativeCore.timecode(create(), 3601 * 25 + 24))
+        assertFails("frameOutOfRange") { NativeCore.timecode(create(), -1) }
+    }
+
+    /** Playback reads frames while the screen edits. */
+    @Test
+    fun threadsCanShareAProject() {
+        val project = edited()
+        val threads = Executors.newFixedThreadPool(4)
+        try {
+            val readers = List(3) {
+                Callable {
+                    val out = LongArray(NativeCore.VIDEO_VALUES)
+                    repeat(2_000) {
+                        val status = NativeCore.resolveVideo(project, 1, 7, out)
+                        // The clip is at frame 5 or at frame 6, never anything between.
+                        check(status == NativeCore.VIDEO_PICTURE && out[1] in 3..4) { out.toList() }
+                        check(NativeCore.resolveAudio(project, 1, 0, 20, out) == 1)
+                    }
+                }
+            }
+            val writer = Callable {
+                repeat(500) {
+                    project.apply("""{"type":"moveClip","clip":3,"start":6}""")
+                    NativeCore.undo(project)
+                }
+            }
+            threads.invokeAll(readers + writer).forEach { it.get() }
+        } finally {
+            threads.shutdownNow()
+        }
+        assertTrue(""""revision":1002""" in project.snapshot())
+    }
+}

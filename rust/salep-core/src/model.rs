@@ -264,6 +264,8 @@ impl Track {
 /// Copies share their assets and tracks, so keeping many of them is cheap.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Project {
+    /// The name shown in the project list.
+    pub name: String,
     /// Size of the finished picture.
     pub canvas: Canvas,
     /// Imported media, in the order it was added.
@@ -301,6 +303,10 @@ impl Project {
 
     /// Checks every rule in section 4.
     pub(crate) fn check(&self, timebase: Timebase, next_id: u64) -> Result<(), Error> {
+        let blank = self.name.trim().is_empty();
+        if blank || self.name.chars().count() > 100 || self.name.contains(char::is_control) {
+            return Err(Error::InvalidName);
+        }
         self.canvas.check()?;
         let mut ids = BTreeSet::new();
         // IDs also have to fit in Kotlin's signed `Long`.
