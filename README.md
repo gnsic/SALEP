@@ -1,0 +1,23 @@
+# SALEP
+
+A precise, offline video editor for Android, written in Rust and Kotlin. It requests no permissions and contains no telemetry.
+
+**Status:** early development. The app can't edit video yet.
+
+- [`ARCHITECTURE.md`](ARCHITECTURE.md): design and roadmap
+- [`CLAUDE.md`](CLAUDE.md): build commands and contribution rules
+
+## Build
+
+You need JDK 21, `rustup`, and an Android SDK folder that contains `cmdline-tools/latest`.
+
+```sh
+export ANDROID_HOME=/path/to/android-sdk
+scripts/setup-android.sh
+./gradlew assembleDebug
+scripts/verify-apk.sh app/build/outputs/apk/debug/app-debug.apk
+```
+
+## License
+
+[GPL-3.0-or-later](LICENSE)

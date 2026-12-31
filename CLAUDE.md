@@ -2,13 +2,16 @@
 
 Precise, offline Android video editor. Rust decides, Kotlin draws and decodes. Read `ARCHITECTURE.md` before changing the data model, the bridge or anything to do with time.
 
-**Status:** design only. The commands below start working when milestone M0 adds the scaffold.
+**Status:** milestone M0, scaffold and CI.
 
 ## Commands
 
-Run from the repository root.
+Run from the repository root with JDK 21 and `ANDROID_HOME` set.
 
 ```sh
+# Once: installs the SDK, NDK, Rust toolchain and cargo-ndk
+scripts/setup-android.sh
+
 # Rust
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
@@ -16,9 +19,11 @@ cargo test
 
 # Android
 ./gradlew assembleDebug             # debug APK with the Rust library inside
-./gradlew testDebugUnitTest         # JVM tests, including the desktop bridge test
+./gradlew lintDebug testDebugUnitTest # lint and JVM tests, including the desktop bridge test
 ./gradlew connectedDebugAndroidTest # needs a device or emulator
 scripts/verify-apk.sh app/build/outputs/apk/debug/app-debug.apk
+./gradlew assembleSmoke             # minified release build for x86_64 emulators
+scripts/smoke-test.sh app/build/outputs/apk/smoke/app-smoke.apk # needs an emulator
 ```
 
 Emulators need KVM. Without it, as in cloud sessions, rely on CI for `connectedDebugAndroidTest`.
@@ -29,19 +34,24 @@ Emulators need KVM. Without it, as in cloud sessions, rely on CI for `connectedD
 |---|---|
 | Rust | 1.100.1 |
 | `jni` crate | 0.22.5 |
+| Gradle | 9.9.4 |
 | Android Gradle Plugin | 9.5.3 |
+| Kotlin | 2.5.0 |
 | Compose BOM | 2026.12.00 |
-| NDK | r30 |
-| minSdk | 29 |
+| NDK | r30 (30.0.16248370) |
+| cargo-ndk | 4.1.2 |
+| compileSdk, targetSdk, minSdk | 37.2, 37, 29 |
 
-M0 confirms these with a real build and pins the rest (Gradle wrapper, Kotlin, compileSdk, targetSdk). Change a version only in its own commit.
+The real values live in `gradle/libs.versions.toml`, `rust-toolchain.toml`, `Cargo.toml` and the Gradle wrapper. Change a version only in its own commit, and update this table.
+
+The app version is written once, in the root `Cargo.toml`. Gradle reads it from there.
 
 ## Fixed: never change these
 
 - Application ID and namespace: `io.github.gnsic.salep`
 - Native library: `libsalep_jni.so`
 - License: GPL-3.0-or-later
-- ABIs: release `arm64-v8a`; debug `arm64-v8a` and `x86_64`
+- ABIs: release `arm64-v8a`; debug `arm64-v8a` and `x86_64`. The `smoke` build is `x86_64` and is never published
 - A project's timebase after creation
 
 ## Rust
@@ -81,7 +91,7 @@ Report what ran and what did not. Never skip or weaken a test to get a pass.
 
 ## CI and releases
 
-- `ci.yml` runs on every push and pull request. `release.yml` runs on `v*` tags.
+- `ci.yml` runs on pull requests and pushes to `main`. `release.yml` runs on `v*` tags.
 - Use only official `actions/*`, pinned to a full commit hash.
 - Work on a branch and open a draft pull request. Do not push to `main`.
 - **Never push a version tag or publish a release without the owner's explicit approval for that version.** CI must be green first.

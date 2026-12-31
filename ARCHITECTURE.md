@@ -2,7 +2,7 @@
 
 SALEP is a precise, offline Android video editor. Rust owns every editing decision. Kotlin owns the screen and the media hardware.
 
-**Status:** design for review. No application code exists yet.
+**Status:** milestone M0 (scaffold and CI).
 
 | Fixed decision | Value |
 |---|---|
@@ -246,7 +246,7 @@ files/projects/<n>/index/<asset>.pts timestamp table, can be rebuilt from the me
 - Every committed edit autosaves. Rust produces the bytes and Kotlin writes them with Android's `AtomicFile`, so a crash leaves either the old or the new version.
 - Older `schemaVersion` values are migrated in Rust. A newer one is refused and the file is left untouched.
 - Source media is referenced, never copied or modified.
-- `android:allowBackup` is `false`, so projects are never uploaded to a cloud backup. Uninstalling the app deletes them.
+- Cloud backup is off (`allowBackup` and `dataExtractionRules`), so projects are never uploaded. Moving directly to a new phone still copies them. Uninstalling the app deletes them.
 
 ## 5. FFI contract
 
@@ -305,7 +305,7 @@ One Kotlin object, `io.github.gnsic.salep.core.NativeCore`, declares every `exte
 | Time, model, commands, undo | Unit and property tests, including the section 2 guarantees | `cargo test` |
 | Bridge, desktop | JVM tests load a desktop build of `salep-jni` | Local and CI |
 | Bridge, Android | The same round trips in an instrumented test | CI emulator |
-| Minified release build | Bridge test on a release build compiled for `x86_64`, because shrinking can break JNI names | CI emulator |
+| Minified release build | The `smoke` build type is the release build compiled for `x86_64`. CI opens it and checks that the screen shows the version returned by Rust, because shrinking can break JNI names. | CI emulator |
 | Decode and export accuracy | Test clips with a machine-readable frame number in every frame | CI emulator |
 | APK contents | `scripts/verify-apk.sh` | Local and CI |
 | Real hardware | Manual check on an arm64 phone before each release | You |
@@ -316,10 +316,10 @@ Test clips cover constant and variable frame rates, B-frames, all four rotations
 
 ## 9. CI and releases
 
-**`ci.yml`**, on every push and pull request: Rust format, lint and tests; debug APK build; APK verification; emulator tests. The APK is kept as a build artifact.
+**`ci.yml`**, on pull requests and pushes to `main`: Rust format, lint and tests; debug and release APK builds; APK verification; emulator tests on Android 10 and on Android 17 with 16 KB memory pages. The APK is kept as a build artifact.
 
 **`release.yml`**, on tags matching `v*`:
-1. Check that the tag, the Android `versionName` and the Cargo version agree.
+1. Check that the tag matches the version in `Cargo.toml`, which Gradle also uses; that the tagged commit is on `main`; and that the `release` environment really requires a reviewer.
 2. Run everything in `ci.yml` again.
 3. Build and sign the APK and AAB, verify the signature, and generate SHA-256 checksums.
 4. **Wait for the owner's approval** on the protected `release` environment.
