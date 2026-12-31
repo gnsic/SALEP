@@ -185,12 +185,12 @@ class ExactFrameTest {
     /** Whatever the phone can do with HDR, the app must know, and frames must still be exact. */
     @Test
     fun hdrIsDecodedOrRefused() {
-        for (clip in listOf("hdr-hlg", "hdr-pq")) {
+        for (clip in listOf("hdr-hlg", "hdr-pq", "hdr-av1")) {
             val file = try {
                 VideoFile.open(Fixtures.context, Fixtures.uri(clip))
             } catch (error: VideoException) {
                 assertEquals(VideoException.UNSUPPORTED, error.code)
-                Log.i(TAG, "$clip: this device has no 10-bit HEVC decoder")
+                Log.i(TAG, "$clip: this device has no decoder for it")
                 continue
             }
             file.use {

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Makes the test clips in app/src/androidTest/assets/fixtures. The clips are committed, so
-# only run this to change them. It needs FFmpeg with libx264 and libx265 (made with 6.1.1).
+# only run this to change them. It needs FFmpeg with libx264, libx265 and libaom (made with 6.1.1).
 # The app, the build and CI never use FFmpeg.
 #
 # Every frame shows its own number, on a grid of 8 columns and 5 rows:
@@ -95,6 +95,11 @@ hdr() {
 }
 hdr hdr-hlg arib-std-b67
 hdr hdr-pq smpte2084
+# Emulators have no decoder for 10-bit HEVC, but they do have one for 10-bit AV1.
+ffmpeg -v error -y -f lavfi -i color=size=320x180:rate=30 -frames:v 10 \
+  -vf "$picture,scale=out_color_matrix=bt2020:out_range=tv,format=yuv420p10le" \
+  -c:v libaom-av1 -cpu-used 4 -crf 30 -g 10 -lag-in-frames 0 -pix_fmt yuv420p10le \
+  -color_range tv -colorspace bt2020nc -color_primaries bt2020 -color_trc arib-std-b67 "${exact[@]}" "$out/hdr-av1.mp4"
 
 for file in "$out"/*.mp4; do
   ffprobe -v error -select_streams v -show_entries packet=pts_time -of csv=p=0 "$file" |

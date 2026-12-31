@@ -23,6 +23,8 @@ TIMEOUT = 60
 MIN_TOUCH_DP = 48
 CLIPS = ROOT / "app/src/androidTest/assets/fixtures"
 DOWNLOADS = "/sdcard/Download"
+# Emulators can play at most the second one.
+HDR = ("hdr-hlg", "hdr-av1")
 
 
 def adb(*args, check=True):
@@ -206,7 +208,7 @@ def main(apk, pictures):
     adb("uninstall", APP, check=False)
     adb("install", apk)
     adb("logcat", "-c", check=False)
-    for clip in ("bframes", "hdr-hlg"):
+    for clip in ("bframes", *HDR):
         adb("push", str(CLIPS / f"{clip}.mp4"), f"{DOWNLOADS}/salep-{clip}.mp4")
         # The picker only lists files that Android has noticed.
         path = f"file://{DOWNLOADS}/salep-{clip}.mp4"
@@ -300,12 +302,13 @@ def main(apk, pictures):
     check_picture(0)
 
     # What happens to HDR depends on the phone, but it is never silent about a problem.
-    add_video("hdr-hlg")
     refused, warned = "This phone can't play this kind of video.", "Colours may look wrong"
-    ending = import_result(refused, warned)
-    picture("8-hdr")
-    if ending is not None:
-        tap("Close")
+    for clip in HDR:
+        add_video(clip)
+        ending = import_result(refused, warned)
+        picture(f"8-{clip}")
+        if ending is not None:
+            tap("Close")
     tap("Back")
     tap("More actions for Beach trip")
     tap("Rename")
