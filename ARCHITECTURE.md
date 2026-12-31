@@ -2,7 +2,7 @@
 
 SALEP is a precise, offline Android video editor. Rust owns every editing decision. Kotlin owns the screen and the media hardware.
 
-**Status:** milestone M0 (scaffold and CI).
+**Status:** milestone M1 (Rust core). The app does not use it yet.
 
 | Fixed decision | Value |
 |---|---|
@@ -122,13 +122,15 @@ Rust applies this offset inside `resolveAudio`. Kotlin only fetches the sample n
 
 ## 3. Canvas
 
-The canvas belongs to the project and is independent of every clip. Width and height are even numbers of pixels, from presets (16:9, 9:16, 1:1, 4:5) or custom. The largest size is limited by the device's H.264 encoder.
+The canvas belongs to the project and is independent of every clip. Width and height are even numbers of pixels, from presets (16:9, 9:16, 1:1, 4:5) or custom. Rust accepts sides from 16 to 16,384 pixels; the app offers only sizes the device's H.264 encoder supports.
 
 Each clip stores its placement relative to the canvas:
 
 - `mode`: `fit` (whole picture visible) or `fill` (canvas covered)
 - `offsetX`, `offsetY`: millionths of the canvas width and height
-- `scale`: millionths, applied on top of `mode`
+- `scale`: millionths, applied on top of `mode`, from 0.1% to 100 times
+
+Offsets reach at most ten canvases away.
 
 Changing the canvas edits one field and no clips, so timing is untouched, every clip re-fits itself, and undo restores the previous size exactly. v0.1.0 exposes Fit and Fill; offset and scale controls arrive in v0.2.
 
@@ -163,7 +165,7 @@ Preview, filmstrip and export all use this path. M3 tests it with clips tagged 0
   "nextId": 4,
   "assets": [
     {
-      "id": 1, "uri": "content://...", "name": "VID_0001.mp4",
+      "id": 2, "uri": "content://...", "name": "VID_0001.mp4",
       "originUs": 0, "durationUs": 10010000, "frameCount": 300,
       "audioOriginUs": 23000,
       "width": 1920, "height": 1080, "rotation": 90
@@ -171,10 +173,10 @@ Preview, filmstrip and export all use this path. M3 tests it with clips tagged 0
   ],
   "tracks": [
     {
-      "id": 2, "kind": "video",
+      "id": 1, "kind": "video",
       "clips": [
         {
-          "id": 3, "asset": 1, "start": 0, "length": 300, "sourceIn": 0,
+          "id": 3, "asset": 2, "start": 0, "length": 300, "sourceIn": 0,
           "placement": { "mode": "fit", "offsetX": 0, "offsetY": 0, "scale": 1000000 }
         }
       ]
@@ -184,7 +186,7 @@ Preview, filmstrip and export all use this path. M3 tests it with clips tagged 0
 ```
 
 **Asset fields**
-- `originUs` and `audioOriginUs` are the first video and first audio timestamps exactly as the file stores them. `audioOriginUs` is `null` when there is no audio. See section 2.5.
+- `originUs` and `audioOriginUs` are the first video and first audio timestamps exactly as the file stores them. Rust works out `originUs` and `frameCount` from the timestamp table. `audioOriginUs` is `null` when there is no audio. See section 2.5.
 - `width` and `height` are the stored size, before `rotation`. See section 3.1.
 - `durationUs` is the length of the video track.
 
@@ -203,14 +205,15 @@ The model supports several tracks. v0.1.0 creates one.
 | `addAsset` | Registers imported media (sent through `assetAdd`, because it carries the timestamp table) |
 | `insertClip` | Places part of an asset at a frame |
 | `moveClip` | Changes `start` |
-| `trimStart`, `trimEnd` | Moves one edge; the picture under the other frames does not shift |
+| `trimStart`, `trimEnd` | Moves one edge to a frame; the picture under the other frames does not shift |
 | `split` | Cuts one clip into two at a frame |
 | `deleteClip` | Removes a clip and leaves a gap |
-| `rippleDelete` | Removes a clip and closes the gap |
+| `rippleDelete` | Removes a clip and moves later clips on its track earlier by its length. Gaps that were already there stay. |
 | `setCanvas` | Changes width and height |
 | `setPlacement` | Changes one clip's placement |
 
 - A command applies fully, or returns a typed error and changes nothing. Overlaps are errors; SALEP never overwrites a clip silently.
+- A command that would change nothing succeeds, but adds no undo step.
 - Gaps render black and silent.
 - The same sequence of commands always produces byte-identical JSON.
 
@@ -234,13 +237,13 @@ indexes   asset ID -> timestamp table
 
 ### 4.3 Snapping
 
-Snap targets are frame 0, the playhead and every clip edge except those of the clip being dragged. When a whole clip moves, both of its edges are tested. The nearest target within the threshold wins, and a tie goes to the earlier frame.
+Snap targets are frame 0, the playhead and every clip edge except those of the clip being dragged. When a whole clip moves, both of its edges are tested. The nearest target within the threshold wins, and a tie goes to the earlier frame. The playhead can be left out, because it must not snap to itself. A drag past the start stops at frame 0.
 
 ### 4.4 Files
 
 ```
 files/projects/<n>/project.json      the project
-files/projects/<n>/index/<asset>.pts timestamp table, can be rebuilt from the media
+files/projects/<n>/index/<asset>.pts timestamps as read from the media, so it can be rebuilt
 ```
 
 - Every committed edit autosaves. Rust produces the bytes and Kotlin writes them with Android's `AtomicFile`, so a crash leaves either the old or the new version.
@@ -259,7 +262,7 @@ One Kotlin object, `io.github.gnsic.salep.core.NativeCore`, declares every `exte
 | `projectOpen(json)` | Project handle |
 | `projectSerialize(handle)` | Project file bytes |
 | `projectClose(handle)` | Nothing |
-| `assetAdd(handle, metaJson, timestampsUs)` | New asset ID; the table is kept until the project closes |
+| `assetAdd(handle, metaJson, timestampsUs)` | New asset ID; the table is kept until the project closes. Timestamps are passed exactly as the file has them, in any order; Rust sorts and shifts them. |
 | `assetAttachIndex(handle, assetId, timestampsUs)` | Nothing; used once per asset after opening, never after undo or redo |
 | `apply(handle, commandJson)` | New state |
 | `undo(handle)`, `redo(handle)` | New state |
@@ -269,7 +272,7 @@ One Kotlin object, `io.github.gnsic.salep.core.NativeCore`, declares every `exte
 | `resolveAudio(handle, startFrame, endFrame, out)` | Segment count; fills `out` |
 | `timecode(handle, frame)` | `HH:MM:SS:FF`, non-drop |
 
-**State** is JSON: the project plus its length in frames, a revision number, and whether undo and redo are available. A command looks like `{"type":"split","clip":3,"at":120}`.
+**State** is JSON: the project plus its length in frames, a revision number, whether undo and redo are available, and, for each asset, its usable length and whether its timestamp table is attached. A command looks like `{"type":"split","clip":3,"at":120}`.
 
 **Per-frame calls** fill a reused `LongArray`, so playback allocates nothing:
 - `resolveVideo`: asset ID, source frame index, source timestamp in the file, x, y, width and height in 1/256 canvas pixels, rotation, and output timestamp. The rectangle is for the upright picture (section 3.1). The status says whether the frame is a picture, a gap or missing media.

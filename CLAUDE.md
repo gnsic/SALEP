@@ -2,7 +2,7 @@
 
 Precise, offline Android video editor. Rust decides, Kotlin draws and decodes. Read `ARCHITECTURE.md` before changing the data model, the bridge or anything to do with time.
 
-**Status:** milestone M0, scaffold and CI.
+**Status:** milestone M1, the Rust core. The app does not use it yet.
 
 ## Commands
 
