@@ -1,8 +1,29 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! SALEP's editing engine. It has no Android or JNI code.
+//!
+//! The rules it follows are in `ARCHITECTURE.md`. Section numbers in comments refer to it.
 
 #![forbid(unsafe_code)]
-#![deny(clippy::float_arithmetic)]
+#![deny(clippy::float_arithmetic, clippy::as_conversions, missing_docs)]
+
+mod command;
+mod error;
+mod model;
+mod placement;
+mod resolve;
+mod session;
+mod snap;
+mod time;
+
+pub use command::Command;
+pub use error::Error;
+pub use model::{
+    Asset, AssetId, Canvas, Clip, ClipId, NewAsset, Project, Rotation, Track, TrackId, TrackKind,
+};
+pub use placement::{FitMode, Placement, Rect, place};
+pub use resolve::{AudioSegment, VideoFrame};
+pub use session::Session;
+pub use time::{Frame, MAX_FRAME, SAMPLE_RATE, Timebase, audio_lead};
 
 /// The version shared by the Rust core and the Android app.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
