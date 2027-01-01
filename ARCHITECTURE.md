@@ -302,6 +302,7 @@ All JSON crosses as UTF-8 bytes, because JNI strings store emoji differently.
 
 - **Import:** the system file picker with persisted read access, so no storage permission is needed. `MediaExtractor` builds the timestamp table in the background, with progress and cancel. The app keeps only the video's address, so it refuses a video that another app won't let it keep reading.
 - **Exact frame:** seek to a keyframe, then decode forward until the timestamp matches. Going forward keeps decoding without seeking, unless that skips a keyframe. If the timestamp never comes, the preview says so instead of showing another frame.
+- **Finished pictures:** a picture is shown only once the decoder has put out the next one or has ended. Android's own decoders (`c2.android.avc.decoder` and `c2.android.hevc.decoder`) announce some pictures before they have finished writing them: reordered ones in HEVC, and the last ones of a file in both. Until they finish, the screen shows an older frame with the right timestamp, so checking the time is not enough. They finish a picture before they start the next one, so this needs no guessed delay.
 - **Which keyframe:** the index lists every keyframe, because Android's own search can return one *after* the target. A keyframe is *open* when frames shown before it are stored after it. HEVC decoders can start there. For H.264, Android's own decoder then loses and damages later frames, so decoding starts at the last keyframe that is not open.
 - **HDR:** on Android 12 and later the decoder is asked to convert HDR to normal colours, and says whether it will. If not, the app warns after the import. If the phone has no decoder at all, the import is refused.
 - **Render:** `MediaCodec` decodes to a `SurfaceTexture`, and OpenGL ES 3.0 draws it onto a canvas-sized framebuffer. Preview and export share this renderer, so they match.
@@ -325,12 +326,14 @@ All JSON crosses as UTF-8 bytes, because JNI strings store emoji differently.
 | Bridge, Android | The same test file, on Android | CI emulator |
 | Autosave | `ProjectStoreTest` stops a save halfway, makes one fail, and opens damaged files | CI emulator |
 | Minified release build | The `smoke` build type is the release build compiled for `x86_64`. `smoke-test.py` uses it like a person: it creates, edits, undoes, renames and deletes a project, and kills the app right after an edit, an undo, a rename and a delete to check that nothing is lost. It also makes Rust refuse a size, because shrinking can break JNI names and exceptions, and measures every touch target. | CI emulator |
-| Decode and export accuracy | `ExactFrameTest` reads the number that every frame of a test clip shows, in order, backwards and in random jumps. `PreviewTest` reads it from a window while the canvas and the window change. The smoke test reads it from the screen after importing with the system's file picker. | CI emulator |
+| Decode and export accuracy | `ExactFrameTest` reads the number that every frame of a test clip shows, in order, backwards and in random jumps. It also jumps around the end of each clip. CI gives Android's decoders the lowest priority, so that a picture shown too early is caught. `PreviewTest` reads it from a window while the canvas and the window change. The smoke test reads it from the screen after importing with the system's file picker. | CI emulator |
 | Import | `VideoFileTest` compares times, sizes and the sound's start with FFmpeg's. `IndexSpeedTest` prints how long reading takes. | CI emulator |
 | APK contents | `scripts/verify-apk.sh` | Local and CI |
 | Real hardware | Manual check on an arm64 phone before each release | You |
 
 Test clips cover constant and variable frame rates, B-frames, open groups in H.264 and HEVC, all four rotations, HDR, and audio that starts before and after the video. `make-fixtures.sh` made them with FFmpeg; they are committed, take under 300 KB, and nothing else uses FFmpeg. Tests read the number from decoded frames, and again from re-decoded exports, so an off-by-one frame fails the build.
+
+**What emulators cannot show:** the emulator draws the bytes of 10-bit pictures as if they were colours, and none of its decoders converts HDR. So CI checks 10-bit clips only for exact times, and reads frame numbers from an 8-bit HDR clip. Whether 10-bit HDR looks right is part of the check on a real phone.
 
 `verify-apk.sh` checks that `lib/<abi>/libsalep_jni.so` exists for exactly the expected ABIs, is built for the right CPU, exports a symbol for every Kotlin `external`, supports 16 KB memory pages, and that the APK requests no permissions.
 
@@ -377,7 +380,7 @@ Every milestone must also pass `cargo test`, a real APK build, `verify-apk.sh` a
 
 | Risk | Plan |
 |---|---|
-| Indexing long 4K files with `MediaExtractor` may be slow | Measure in M3. If it is too slow, read the MP4 tables directly in Rust. |
+| Indexing long 4K files with `MediaExtractor` may be slow | Ten minutes of 4K took 3 to 9 seconds on CI emulators, with the file in memory. Measure on a real phone before v0.1.0. If it is too slow there, read the MP4 tables directly in Rust. |
 | HDR clips may show wrong colours | Section 6. The app never says colours are right when the decoder did not promise it. |
 | H.264 files made only of open groups are slow to scrub, because decoding starts at the beginning | Accepted, because the frames are right. Check with recordings from real phones. |
 | AAC encoders add a short delay that could shift exported audio | Measure with a click track in M6 and compensate. |

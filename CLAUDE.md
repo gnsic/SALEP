@@ -80,6 +80,7 @@ The app version is written once, in the root `Cargo.toml`. Gradle reads it from 
 - Preview and export use the same renderer: `FrameRenderer` with `CanvasRenderer`.
 - Never seek with a time that is not in `FrameIndex.keyTimes`, and never start H.264 at an open keyframe. `ARCHITECTURE.md` section 6 says why.
 - Never show a frame whose time differs from the one Rust asked for. Say that it can't be shown.
+- Never show a picture before the decoder has put out the next one or has ended. Its time can be right while its pixels are still an older frame's.
 
 ## Zero bloat
 

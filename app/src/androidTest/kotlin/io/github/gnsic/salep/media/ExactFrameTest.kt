@@ -62,11 +62,9 @@ class ExactFrameTest {
         return Picture.read(renderer, state.canvas).number()
     }
 
-    private fun checkNumbers(name: String, frames: List<Long>, wanted: List<Int>, seen: List<Int>) {
-        val wrong = frames.indices.filter { wanted[it] != seen[it] }
+    private fun wrong(frames: List<Long>, wanted: List<Int>, seen: List<Int>): List<String> =
+        frames.indices.filter { wanted[it] != seen[it] }
             .map { "frame ${frames[it]} shows ${seen[it]} instead of ${wanted[it]}" }
-        assertEquals(name, emptyList<String>(), wrong)
-    }
 
     private fun checkClip(clip: String, timebase: Timebase) {
         val times = Fixtures.times(clip)
@@ -74,13 +72,15 @@ class ExactFrameTest {
         project(clip, timebase).use { project ->
             val frames = (0 until project.state.length).toList()
             val inOrder = frames.map { project.numberAt(it) }
-            checkNumbers("$clip in order", frames, frames.map { expected(times, timebase, it) }, inOrder)
+            val wanted = frames.map { expected(times, timebase, it) }
+            assertEquals("$clip in order", NONE, wrong(frames, wanted, inOrder))
             assertEquals("$clip starts with its first frame", 0, inOrder.first())
             assertEquals("$clip ends with its last frame", times.lastIndex, inOrder.last())
 
             // Scrubbing goes backwards and jumps. Every jump must give the same picture again.
             val jumps = frames.reversed().filter { it % 3 == 0L } + frames.shuffled(Random(7)).take(60)
-            checkNumbers("$clip with jumps", jumps, jumps.map { inOrder[it.toInt()] }, jumps.map { project.numberAt(it) })
+            val again = jumps.map { project.numberAt(it) }
+            assertEquals("$clip with jumps", NONE, wrong(jumps, jumps.map { inOrder[it.toInt()] }, again))
             val ms = (System.nanoTime() - started) / 1_000_000
             Log.i(TAG, "$clip at ${timebase.label} fps: ${frames.size + jumps.size} exact frames in $ms ms")
         }
@@ -108,6 +108,23 @@ class ExactFrameTest {
     fun variableFrameRate() {
         checkClip("vfr", Timebase.FPS_30)
         checkClip("vfr", Timebase.FPS_60)
+    }
+
+    /**
+     * Android's own decoders announce some pictures before they have finished writing them, most
+     * of all near the end of a file. `ci-device-tests.sh` slows them down, so that it shows.
+     */
+    @Test
+    fun aPictureIsFinishedBeforeItIsShown() {
+        val wrong = listOf("vfr", "opengop", "bframes", "opengop-hevc", "cfr").associateWith { clip ->
+            val times = Fixtures.times(clip)
+            project(clip, Timebase.FPS_30).use { project ->
+                val last = (1L..12L).map { project.state.length - it }
+                val jumps = List(5) { last }.flatten()
+                wrong(jumps, jumps.map { expected(times, Timebase.FPS_30, it) }, jumps.map { project.numberAt(it) })
+            }
+        }
+        assertEquals(emptyMap<String, List<String>>(), wrong.filterValues { it.isNotEmpty() })
     }
 
     /** The four corners differ, so a sideways, mirrored, stretched or double-turned picture fails. */
@@ -249,11 +266,14 @@ class ExactFrameTest {
         private fun visible(column: Int): Boolean =
             (canvas.width - width) / 2 + (column + 0.5) * width / 8 in 0.0..canvas.width - 1.0
 
-        /** When the canvas cuts bits off, they are read as they are in frame 5: 00000101. */
+        /**
+         * The number in the picture, or [UNREADABLE] if it does not match its check.
+         * When the canvas cuts bits off, they are read as they are in frame 5: 00000101.
+         */
         fun number(): Int = (0..7).sumOf { column ->
             if (!visible(column)) return@sumOf if (column == 5 || column == 7) 1 shl (7 - column) else 0
             val bit = cell(column, 1)[1] > 120
-            assertEquals("the number and its check differ in column $column", !bit, cell(column, 3)[1] > 120)
+            if (bit == cell(column, 3)[1] > 120) return UNREADABLE
             if (bit) 1 shl (7 - column) else 0
         }
 
@@ -311,5 +331,7 @@ class ExactFrameTest {
 
     private companion object {
         const val TAG = "SalepTest"
+        const val UNREADABLE = -1
+        val NONE = emptyList<String>()
     }
 }

@@ -8,12 +8,6 @@ import java.io.File
 
 /** The clips made by `scripts/make-fixtures.sh`. */
 object Fixtures {
-    init { // TEMPORARY
-        VideoDecoder.waitForNext =
-            androidx.test.platform.app.InstrumentationRegistry.getArguments().getString("old") == null
-        android.util.Log.i("SalepTest", "waits for the next frame: ${VideoDecoder.waitForNext}")
-    }
-
     val context: Context get() = InstrumentationRegistry.getInstrumentation().targetContext
     private val assets get() = InstrumentationRegistry.getInstrumentation().context.assets
 
