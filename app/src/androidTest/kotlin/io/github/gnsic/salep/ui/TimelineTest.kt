@@ -188,8 +188,11 @@ class TimelineTest {
     @Test
     fun draggingTheEndTrimsInOneStep() {
         val before = whole
+        val place = find(CLIP)
         tap(CLIP)
-        val frame = find(CLIP).width() / 90f
+        find("End of clip")
+        assertEquals("selecting a clip moved it", place, find(CLIP))
+        val frame = place.width() / 90f
         // Only touching a handle keeps the clip selected, so that it can still be dragged.
         tap("End of clip")
         dragBy(find("End of clip"), -30 * frame)
