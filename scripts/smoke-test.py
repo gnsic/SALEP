@@ -2,7 +2,8 @@
 """Uses an installed APK like a person would, and kills it to prove that edits survive.
 
 It also imports a test clip with the system's file picker, makes every kind of edit on the
-timeline, and reads the number of the frame from the pixels on the screen.
+timeline, and reads the number of the frame from the pixels on the screen. Then it exports the
+project, imports the result, and reads the numbers again.
 
 Needs one connected device or emulator, and only Python's standard library.
 Usage: scripts/smoke-test.py <apk> [folder for screenshots]
@@ -129,9 +130,8 @@ def check_picture(number):
     raise SystemExit(f"FAIL: the preview shows frame {seen} instead of {number}")
 
 
-def add_video(name):
+def add_video(file):
     """Chooses a clip in the system's file picker, which remembers the last folder."""
-    file = f"salep-{name}.mp4"
     tap("Add video")
     if wait_for_one("Choose from phone", file, "Show roots") == "Choose from phone":
         tap("Choose from phone")
@@ -139,6 +139,33 @@ def add_video(name):
         tap("Show roots")
         tap("Downloads")
     tap(file)
+
+
+def file_size(name):
+    """The size of a file among the downloads, or None if it is not there."""
+    size = shell(f"stat -c %s '{DOWNLOADS}/{name}' 2>/dev/null", check=False).strip()
+    return int(size) if size.isdigit() else None
+
+
+def start_export():
+    """Saves into the folder that the system's file picker used last. Returns the name of the file."""
+    tap("Export")
+    # Android 10 writes this button in capitals.
+    save = wait_for_one("SAVE", "Save")
+    name = next(n.get("text") for n in nodes() if n.get("text", "").endswith(".mp4") and n.get("class", "").endswith("EditText"))
+    tap(save)
+    return name
+
+
+def wait_for_file(name, what, is_right):
+    deadline = time.monotonic() + TIMEOUT
+    while time.monotonic() < deadline:
+        size = file_size(name)
+        if is_right(size):
+            print(f"ok: {what}: {name} has {size} bytes")
+            return
+        time.sleep(0.2)
+    raise SystemExit(f"FAIL: {what}: {name} has {size} bytes")
 
 
 def import_result(*messages):
@@ -311,7 +338,7 @@ def main(apk, pictures):
     start()
     wait(f"{square}, 29.97 fps")
     tap("Beach trip")
-    add_video("bframes")
+    add_video("salep-bframes.mp4")
     clip = "Clip 1, salep-bframes.mp4"
     wait("00:00:00:00", clip, "Timeline", gone=["Reading video"])
     check_touch_targets("the editor with a video")
@@ -402,12 +429,48 @@ def main(apk, pictures):
     wait("Play", "00:00:02:29", gone=["Pause"])
     check_picture(89)
 
+    # An export that is cancelled, or whose app is killed, leaves nothing behind.
+    for file in shell(f"ls {DOWNLOADS}").split("\n"):
+        if file.startswith("Beach trip"):
+            shell(f"rm '{DOWNLOADS}/{file}'")
+    file = start_export()
+    wait("Exporting video", "Keep SALEP open until this is done. If you leave, the export may stop.")
+    check_touch_targets("the export window")
+    picture("10-exporting")
+    tap("Cancel")
+    wait("Export", gone=["Exporting video"])
+    wait_for_file(file, "cancelled the export", lambda size: size is None)
+    file = start_export()
+    wait_for_file(file, "the export has begun", lambda size: size)
+    kill()
+    start()
+    wait("The last export stopped because SALEP was closed. The unfinished file has been removed.")
+    wait_for_file(file, "cleaned up", lambda size: size is None)
+    tap("Close")
+    tap("Beach trip")
+
+    # A finished one is a video like any other. Here it follows itself on the timeline.
+    wait(clip)
+    file = start_export()
+    wait("Video saved", f"{file} is ready.")
+    picture("11-exported")
+    tap("Close")
+    wait_for_file(file, "exported", lambda size: size)
+    add_video(file)
+    wait("00:00:03:00", f"Clip 2, {file}", gone=["Reading video"])
+    check_picture(0)
+    tap("Next frame")
+    wait("00:00:03:01")
+    check_picture(1)
+    tap("Undo")
+    wait(clip, gone=[f"Clip 2, {file}"])
+
     # What happens to HDR depends on the phone, but it is never silent about a problem.
     refused, warned = "This phone can't play this kind of video.", "Colours may look wrong"
     for hdr in HDR:
-        add_video(hdr)
+        add_video(f"salep-{hdr}.mp4")
         ending = import_result(refused, warned)
-        picture(f"10-{hdr}")
+        picture(f"12-{hdr}")
         if hdr == "hdr-8bit" and ending == refused:
             raise SystemExit("FAIL: every device can play the 8-bit HDR clip")
         if ending is not None:
@@ -424,7 +487,7 @@ def main(apk, pictures):
     tap("More actions for Harbour")
     tap("Delete")
     wait("Delete Harbour?")
-    picture("11-delete")
+    picture("13-delete")
     tap("Delete")
     wait("No projects yet")
     kill()

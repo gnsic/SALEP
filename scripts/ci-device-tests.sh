@@ -39,7 +39,7 @@ if [ "$failed" = 1 ]; then adb logcat -d -b crash -t 100; fi
 # Gradle also succeeds when it finds no tests, so check that these really ran.
 for class in core.NativeCoreTest core.ProjectStoreTest \
   media.VideoEncodersTest media.VideoFileTest media.ExactFrameTest media.PreviewTest \
-  media.IndexSpeedTest media.FilmstripTest media.SoundTest media.PlaybackTest ui.TimelineTest; do
+  media.IndexSpeedTest media.FilmstripTest media.SoundTest media.PlaybackTest media.ExportTest ui.TimelineTest; do
   scripts/require-test.sh "$results" "io.github.gnsic.salep.$class" || failed=1
 done
 

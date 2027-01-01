@@ -57,6 +57,14 @@
     <string name="colors_title">Colours may look wrong</string>
     <string name="colors_explanation">This is an HDR video, and this phone can\'t convert its colours. You can use it, but it may look pale or dark, also after export.</string>
 
+    <string name="export">Export</string>
+    <string name="exporting">Exporting video</string>
+    <string name="export_progress">%1$d%%</string>
+    <string name="export_warning">Keep SALEP open until this is done. If you leave, the export may stop.</string>
+    <string name="exported">Video saved</string>
+    <string name="exported_explanation">%1$s is ready.</string>
+    <string name="exported_without_sound">This phone can\'t play the sound of every video in this project, so a part of it is silent.</string>
+
     <string name="back">Back</string>
     <string name="cancel">Cancel</string>
     <string name="close">Close</string>
@@ -83,6 +91,11 @@
     <string name="problem_newer">A newer version of SALEP made this project. Update the app to open it.</string>
     <string name="problem_damaged">This project file is damaged and can\'t be opened.</string>
     <string name="problem_no_sound">SALEP can\'t play sound right now. Another app or a call may be using it.</string>
+    <string name="problem_export_stopped">The last export stopped because SALEP was closed. The unfinished file has been removed.</string>
+    <string name="problem_export_missing">The export stopped at the playhead. This phone can\'t show the video there.</string>
+    <string name="problem_export_encoding">This phone\'s video encoder stopped. Close other apps and try again, or choose a smaller canvas.</string>
+    <string name="problem_export_source">That file is one of the videos in this project. Choose another name.</string>
+    <string name="problem_export_too_large">The video is larger than 4 GB, and this phone or card can\'t store it in one file. Choose a smaller canvas, or make the project shorter.</string>
     <string name="problem_storage">The files can\'t be read or written. Check that the phone has free space.</string>
     <string name="problem_other">The project can\'t be used (%1$s).</string>
 </resources>

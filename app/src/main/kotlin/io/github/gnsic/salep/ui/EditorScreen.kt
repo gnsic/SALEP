@@ -58,14 +58,18 @@ fun EditorScreen(model: AppModel, project: ProjectState, isSaved: Boolean, prese
         if (uri != null) model.import(uri)
     }
     val pickVideo = { videoPicker.launch(arrayOf("video/*")) }
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("video/mp4")) { uri ->
+        if (uri != null) model.export(uri)
+    }
     BackHandler { model.leaveEditor() }
     if (model.isPlaying) LaunchedEffect(model) { while (true) withFrameNanos { model.followPlayback() } }
 
-    // Nobody touches the screen while watching.
-    Column(if (model.isPlaying) Modifier.fillMaxSize().keepScreenOn() else Modifier.fillMaxSize()) {
+    // Nobody touches the screen while watching or waiting.
+    Column(if (model.isPlaying || model.export is Export.Running) Modifier.fillMaxSize().keepScreenOn() else Modifier.fillMaxSize()) {
         TopBar(project.name, { model.leaveEditor() }, stringResource(R.string.back)) {
             IconButton(Icons.Undo, stringResource(R.string.undo), model::undo, project.canUndo)
             IconButton(Icons.Redo, stringResource(R.string.redo), model::redo, project.canRedo)
+            Button(stringResource(R.string.export), { filePicker.launch("${project.name}.mp4") }, enabled = project.length > 0)
         }
         if (!isSaved) {
             Row(
@@ -104,6 +108,7 @@ fun EditorScreen(model: AppModel, project: ProjectState, isSaved: Boolean, prese
         choosingCanvas -> CanvasDialog(model, project.canvas, presets, dismiss)
         choosingVideo -> VideoDialog(model, project, pickVideo) { choosingVideo = false }
         model.importProgress != null -> ImportDialog(model)
+        model.export != null -> ExportDialog(model)
         model.hasWrongColors -> ColorsDialog(model)
         problem == AppModel.UNSAVED -> LeaveDialog(model)
         problem != null -> ProblemDialog(problem, model::clearProblem)
@@ -253,6 +258,30 @@ private fun ImportDialog(model: AppModel) {
     ) {
         val percent = ((model.importProgress ?: 0f) * 100).toInt()
         Label(stringResource(R.string.reading_explanation, percent))
+    }
+}
+
+@Composable
+private fun ExportDialog(model: AppModel) {
+    when (val export = model.export) {
+        // Only the button ends it. A touch beside the window must not throw away half an hour of work.
+        is Export.Running -> Dialog(
+            stringResource(R.string.exporting),
+            onDismiss = {},
+            actions = { Button(stringResource(R.string.cancel), model::cancelExport) },
+        ) {
+            Label(stringResource(R.string.export_progress, (export.done * 100 / export.length).toInt()), style = Type.title)
+            Label(stringResource(R.string.export_warning))
+        }
+        is Export.Finished -> Dialog(
+            stringResource(R.string.exported),
+            model::closeExport,
+            actions = { Button(stringResource(R.string.close), model::closeExport) },
+        ) {
+            Label(stringResource(R.string.exported_explanation, export.name))
+            if (!export.hasAllSound) ErrorText(stringResource(R.string.exported_without_sound))
+        }
+        null -> Unit
     }
 }
 

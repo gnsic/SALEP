@@ -82,6 +82,11 @@ class Preview(private val context: Context, private val onShown: (Shown) -> Unit
      */
     fun detach() {
         replaceWindow(null)
+        freeDecoder()
+    }
+
+    /** What is on screen stays there. The next frame opens the decoder again. */
+    fun freeDecoder() {
         handler.post { if (renderer.isInitialized()) renderer.value.closeDecoder() }
     }
 

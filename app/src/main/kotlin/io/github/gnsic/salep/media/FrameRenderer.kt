@@ -32,6 +32,9 @@ class FrameRenderer(context: Context) : Closeable {
     /** Holds the finished picture. */
     val canvas = CanvasRenderer()
 
+    /** When the last frame starts, counted from the start of the project. */
+    val timeUs: Long get() = values[NativeCore.VIDEO_VALUES - 1]
+
     /** Why the last frame was [Shown.MISSING] or [Shown.FAILED]. */
     var problem: VideoException? = null
         private set
