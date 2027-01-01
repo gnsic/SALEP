@@ -72,10 +72,8 @@ class Preview(private val context: Context, private val onShown: (Shown) -> Unit
     /** Draws on [surface] from now on. Call this again when its size changes. */
     fun attach(surface: Surface, width: Int, height: Int) {
         replaceWindow(Window(surface, width, height))
-        handler.post {
-            drawnFrame = NO_FRAME
-            if (clock == null) drawNow()
-        }
+        // This is the task that [show] cancels, so a frame is never drawn twice.
+        handler.post(drawRequest)
     }
 
     /**
@@ -106,7 +104,7 @@ class Preview(private val context: Context, private val onShown: (Shown) -> Unit
     private fun drawNow() {
         drawnFrame = NO_FRAME
         val wanted = request ?: return
-        // A clock has taken over since this was asked for.
+        // While a clock is followed, [follow] draws.
         if (wanted.frame != NO_FRAME) draw(wanted, wanted.frame)?.let(onShown)
     }
 

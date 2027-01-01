@@ -3,16 +3,20 @@ package io.github.gnsic.salep.media
 
 import android.graphics.PixelFormat
 import android.media.ImageReader
+import android.os.Handler
+import android.os.HandlerThread
 import io.github.gnsic.salep.core.Canvas
 import io.github.gnsic.salep.core.Command
 import io.github.gnsic.salep.core.ProjectStore
 import io.github.gnsic.salep.core.SavedProject
 import io.github.gnsic.salep.core.Timebase
 import java.io.File
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
@@ -93,6 +97,27 @@ class PreviewTest {
             preview.show(project, project.state, 3)
             assertEquals(Shown.PICTURE, next())
             window.check(3)
+        }
+    }
+
+    /** Decoding a frame twice would take twice as long. */
+    @Test
+    fun aFrameForANewWindowIsDrawnOnce() {
+        val thread = Thread.getAllStackTraces().keys.filterIsInstance<HandlerThread>()
+            .filter { it.name == "preview" }.maxBy { @Suppress("DEPRECATION") it.id }
+        val handler = Handler(thread.looper)
+        window(640, 360).use { window ->
+            // The preview is busy while both are asked for.
+            val isFree = CountDownLatch(1)
+            handler.post { isFree.await(15, TimeUnit.SECONDS) }
+            preview.attach(window.surface, 640, 360)
+            preview.show(project, project.state, 0)
+            isFree.countDown()
+            val isDone = CountDownLatch(1)
+            handler.post(isDone::countDown)
+            assertTrue(isDone.await(15, TimeUnit.SECONDS))
+            assertEquals(listOf(Shown.GAP), shown.toList())
+            window.check(null)
         }
     }
 
