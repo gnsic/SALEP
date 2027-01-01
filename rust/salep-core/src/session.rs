@@ -13,7 +13,7 @@ use crate::model::{
 };
 use crate::resolve::{self, AudioSegment, Thumbnail, VideoFrame};
 use crate::snap::{self, Grip, Span};
-use crate::time::{Frame, Timebase};
+use crate::time::{Frame, Timebase, check_frame, narrow};
 
 const SCHEMA_VERSION: u32 = 1;
 const UNDO_STEPS: usize = 200;
@@ -175,6 +175,19 @@ impl Session {
     /// The locked frame rate.
     pub fn timebase(&self) -> Timebase {
         self.timebase
+    }
+
+    /// The first audio sample of a frame, for playback.
+    pub fn sample_at(&self, frame: Frame) -> Result<i64, Error> {
+        check_frame(frame)?;
+        narrow(self.timebase.samples(frame))
+    }
+
+    /// The frame to show while `sample` is heard.
+    pub fn frame_at_sample(&self, sample: i64) -> Result<Frame, Error> {
+        let frame = narrow(self.timebase.frame_at_sample(sample))?;
+        check_frame(frame)?;
+        Ok(frame)
     }
 
     /// The current state.

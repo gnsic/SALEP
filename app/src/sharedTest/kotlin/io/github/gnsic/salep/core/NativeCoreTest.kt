@@ -255,6 +255,17 @@ class NativeCoreTest {
     }
 
     @Test
+    fun framesAndSamplesMatch() {
+        val project = create()
+        assertEquals(1920 * 7, NativeCore.sampleAt(project, 7))
+        assertEquals(6, NativeCore.frameAtSample(project, 1920 * 7 - 1))
+        assertEquals(7, NativeCore.frameAtSample(project, 1920 * 7))
+        assertFails("frameOutOfRange") { NativeCore.sampleAt(project, -1) }
+        assertFails("frameOutOfRange") { NativeCore.frameAtSample(project, -1) }
+        assertFails("frameOutOfRange") { NativeCore.frameAtSample(project, Long.MAX_VALUE) }
+    }
+
+    @Test
     fun dragsSnap() {
         val project = edited()
         val none = NativeCore.NONE

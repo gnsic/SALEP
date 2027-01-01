@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -20,13 +19,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -57,8 +59,10 @@ fun EditorScreen(model: AppModel, project: ProjectState, isSaved: Boolean, prese
     }
     val pickVideo = { videoPicker.launch(arrayOf("video/*")) }
     BackHandler { model.leaveEditor() }
+    if (model.isPlaying) LaunchedEffect(model) { while (true) withFrameNanos { model.followPlayback() } }
 
-    Column(Modifier.fillMaxSize()) {
+    // Nobody touches the screen while watching.
+    Column(if (model.isPlaying) Modifier.fillMaxSize().keepScreenOn() else Modifier.fillMaxSize()) {
         TopBar(project.name, { model.leaveEditor() }, stringResource(R.string.back)) {
             IconButton(Icons.Undo, stringResource(R.string.undo), model::undo, project.canUndo)
             IconButton(Icons.Redo, stringResource(R.string.redo), model::redo, project.canRedo)
@@ -159,7 +163,7 @@ private fun PreviewArea(model: AppModel, canvas: Canvas, modifier: Modifier) {
         val message = when (model.shown) {
             Shown.MISSING -> R.string.video_missing
             Shown.FAILED -> R.string.video_failed
-            Shown.PICTURE, Shown.GAP -> null
+            Shown.PICTURE, Shown.GAP -> if (model.isMissingSound) R.string.sound_failed else null
         }
         if (message != null) ErrorText(stringResource(message), Modifier.background(Palette.panel).padding(12.dp))
     }
@@ -170,9 +174,13 @@ private fun FrameControls(model: AppModel, project: ProjectState) {
     val frame = model.frame
     Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(Icons.PreviousFrame, stringResource(R.string.previous_frame), { model.seek(frame - 1) }, frame > 0)
-        Label(model.timecode)
+        if (model.isPlaying) {
+            IconButton(Icons.Pause, stringResource(R.string.pause), model::pause)
+        } else {
+            IconButton(Icons.Play, stringResource(R.string.play), model::play)
+        }
         IconButton(Icons.NextFrame, stringResource(R.string.next_frame), { model.seek(frame + 1) }, frame < project.length - 1)
-        Spacer(Modifier.weight(1f))
+        Label(model.timecode, Modifier.weight(1f).padding(horizontal = 8.dp), maxLines = 1)
         // At the first frame of a clip there is a cut already.
         val canSplit = project.clipAt(frame)?.let { it.start < frame } == true
         Button(stringResource(R.string.split), model::split, enabled = canSplit)

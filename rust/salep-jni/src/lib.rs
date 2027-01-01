@@ -443,6 +443,30 @@ pub extern "system" fn Java_io_github_gnsic_salep_core_NativeCore_resolveAudio<'
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_gnsic_salep_core_NativeCore_sampleAt<'local>(
+    mut env: EnvUnowned<'local>,
+    _this: JObject<'local>,
+    project: jlong,
+    frame: jlong,
+) -> jlong {
+    call(&mut env, |_| {
+        registry::with(project, |open| Ok(open.session.sample_at(frame)?))
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_gnsic_salep_core_NativeCore_frameAtSample<'local>(
+    mut env: EnvUnowned<'local>,
+    _this: JObject<'local>,
+    project: jlong,
+    sample: jlong,
+) -> jlong {
+    call(&mut env, |_| {
+        registry::with(project, |open| Ok(open.session.frame_at_sample(sample)?))
+    })
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_gnsic_salep_core_NativeCore_timecode<'local>(
     mut env: EnvUnowned<'local>,
     _this: JObject<'local>,

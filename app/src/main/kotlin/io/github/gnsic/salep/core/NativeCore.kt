@@ -116,5 +116,11 @@ object NativeCore {
     /** Returns the number of segments. If [out] is too small for them, it is not changed. */
     external fun resolveAudio(project: Long, track: Long, startFrame: Long, endFrame: Long, out: LongArray): Int
 
+    /** The first audio sample of [frame]. Samples count from the start of the timeline. */
+    external fun sampleAt(project: Long, frame: Long): Long
+
+    /** The frame to show while [sample] is heard. */
+    external fun frameAtSample(project: Long, sample: Long): Long
+
     external fun timecode(project: Long, frame: Long): String
 }

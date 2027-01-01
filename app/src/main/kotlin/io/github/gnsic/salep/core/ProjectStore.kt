@@ -113,7 +113,8 @@ class ProjectStore(private val root: File) {
  * but it has still happened: [state] is up to date and [save] can be tried again.
  *
  * Edits need one thread at a time. What only asks Rust something can be used from any thread:
- * [index], [resolveVideo], [timecode], [snap], [drag], [filmstrip] and [rulerStep].
+ * [index], [resolveVideo], [resolveAudio], [sampleAt], [frameAtSample], [timecode], [snap], [drag],
+ * [filmstrip] and [rulerStep].
  */
 class SavedProject internal constructor(
     val number: Int,
@@ -161,6 +162,16 @@ class SavedProject internal constructor(
 
     /** Fills [out] and returns one of the `VIDEO_` values of [NativeCore]. */
     fun resolveVideo(track: Long, frame: Long, out: LongArray): Int = project.resolveVideo(track, frame, out)
+
+    /** Fills [out] with the sound between two frames, and returns the number of segments. */
+    fun resolveAudio(track: Long, start: Long, end: Long, out: LongArray): Int =
+        project.resolveAudio(track, start, end, out)
+
+    /** The first audio sample of [frame]. */
+    fun sampleAt(frame: Long): Long = project.sampleAt(frame)
+
+    /** The frame to show while [sample] is heard. */
+    fun frameAtSample(sample: Long): Long = project.frameAtSample(sample)
 
     fun timecode(frame: Long): String = project.timecode(frame)
 

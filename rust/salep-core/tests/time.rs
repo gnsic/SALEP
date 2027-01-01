@@ -234,3 +234,32 @@ fn timecode_counts_whole_frames() {
     }
     assert_eq!(timebase((25, 1)).timecode(-1), Err(Error::FrameOutOfRange));
 }
+
+#[test]
+fn the_clock_changes_frames_exactly_at_their_first_sample() {
+    // At 29.97 fps, frame 1 starts at sample 1601.6, which is rounded down.
+    let t = timebase(NTSC_30);
+    let cases = [
+        (0, 0),
+        (1600, 0),
+        (1601, 1),
+        (3202, 1),
+        (3203, 2),
+        (-1, -1),
+        (-1602, -1),
+        (-1603, -2),
+    ];
+    for (sample, frame) in cases {
+        assert_eq!(t.frame_at_sample(sample), frame, "sample {sample}");
+    }
+}
+
+proptest! {
+    /// Playback turns frames into samples for the sound and back again for the picture.
+    #[test]
+    fn a_sample_belongs_to_exactly_one_frame(t in any_timebase(), sample in -(1i64 << 50)..1i64 << 50) {
+        let frame = i64::try_from(t.frame_at_sample(sample)).unwrap();
+        prop_assert!(t.samples(frame) <= i128::from(sample));
+        prop_assert!(t.samples(frame + 1) > i128::from(sample));
+    }
+}

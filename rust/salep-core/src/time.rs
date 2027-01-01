@@ -98,6 +98,14 @@ impl Timebase {
         self.scaled(n, i128::from(SAMPLE_RATE))
     }
 
+    /// The frame that sample `s` belongs to: the last one with [`Timebase::samples`] at or
+    /// before it.
+    pub fn frame_at_sample(self, s: i64) -> i128 {
+        // floor(n * d / num) <= s is the same as n * d < (s + 1) * num.
+        let per_frame = i128::from(self.den) * i128::from(SAMPLE_RATE);
+        ((i128::from(s) + 1) * i128::from(self.num) - 1).div_euclid(per_frame)
+    }
+
     /// Section 2.4: the last source frame at or before 3/7 of the way into frame `k`.
     ///
     /// `timestamps` are microseconds from the first source frame, in order.

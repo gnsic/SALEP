@@ -39,6 +39,18 @@ object Icons {
         lineTo(14f, 12f)
         lineTo(6f, 19f)
     }
+    val Play = icon("Play") {
+        moveTo(8f, 5f)
+        lineTo(19f, 12f)
+        lineTo(8f, 19f)
+        close()
+    }
+    val Pause = icon("Pause", width = 3f) {
+        for (x in listOf(8f, 16f)) {
+            moveTo(x, 6f)
+            verticalLineTo(18f)
+        }
+    }
     val Undo = icon("Undo") {
         moveTo(9f, 5f)
         lineTo(4f, 10f)

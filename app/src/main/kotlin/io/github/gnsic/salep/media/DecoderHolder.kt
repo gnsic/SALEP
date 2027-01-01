@@ -21,12 +21,18 @@ class DecoderHolder(private val context: Context) : Closeable {
     private var decoder: VideoDecoder? = null
     private var decoding: FrameIndex? = null
 
+    /** The asset that was asked for last. */
+    private var current: Asset? = null
+
     /** Throws [VideoException] if the video is gone or cannot be played. */
     fun decoderFor(project: SavedProject, asset: Asset): VideoDecoder {
+        // Every edit makes new assets, so this one still has the same index.
+        if (asset === current) decoder?.let { return it }
         val index = project.index(asset.id)
             ?: throw VideoException(VideoException.UNREADABLE, "Asset ${asset.id} has no index")
-        decoder?.let { if (decoding === index) return it }
-        release()
+        if (decoding !== index) release()
+        current = asset
+        decoder?.let { return it }
         return VideoDecoder(context, asset.uri.toUri(), index, eventHandler).also {
             decoder = it
             decoding = index
@@ -38,6 +44,7 @@ class DecoderHolder(private val context: Context) : Closeable {
         decoder?.close()
         decoder = null
         decoding = null
+        current = null
     }
 
     override fun close() {

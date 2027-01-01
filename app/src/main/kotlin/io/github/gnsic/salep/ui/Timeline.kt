@@ -392,6 +392,8 @@ private class TimelineGestures(
     private suspend fun AwaitPointerEventScope.scrollOrZoom() {
         val velocity = VelocityTracker()
         var hasZoomed = false
+        // A finger and the sound cannot both say where the playhead is.
+        model.pause()
         isMoving = true
         // Where the view would be without snapping.
         var raw = view.center

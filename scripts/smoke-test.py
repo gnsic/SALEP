@@ -392,12 +392,22 @@ def main(apk, pictures):
     wait("00:00:00:00", clip)
     check_picture(0)
 
+    # Plays to the end. The picture has to arrive there too, and the button comes back by itself.
+    tap("Play")
+    wait("Play", "00:00:02:29", gone=["Pause"])
+    check_picture(89)
+    # From the end, it starts again.
+    tap("Play")
+    picture("9-playing")
+    wait("Play", "00:00:02:29", gone=["Pause"])
+    check_picture(89)
+
     # What happens to HDR depends on the phone, but it is never silent about a problem.
     refused, warned = "This phone can't play this kind of video.", "Colours may look wrong"
     for hdr in HDR:
         add_video(hdr)
         ending = import_result(refused, warned)
-        picture(f"9-{hdr}")
+        picture(f"10-{hdr}")
         if hdr == "hdr-8bit" and ending == refused:
             raise SystemExit("FAIL: every device can play the 8-bit HDR clip")
         if ending is not None:
@@ -414,7 +424,7 @@ def main(apk, pictures):
     tap("More actions for Harbour")
     tap("Delete")
     wait("Delete Harbour?")
-    picture("10-delete")
+    picture("11-delete")
     tap("Delete")
     wait("No projects yet")
     kill()

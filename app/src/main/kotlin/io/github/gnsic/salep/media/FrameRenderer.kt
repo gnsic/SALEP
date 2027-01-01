@@ -51,7 +51,7 @@ class FrameRenderer(context: Context) : Closeable {
     private fun drawPicture(project: SavedProject, state: ProjectState): Shown {
         // An edit may have just put a new video here. It comes with the next state, and this one
         // has nothing at this frame.
-        val asset = state.assets.firstOrNull { it.id == values[0] } ?: return Shown.GAP
+        val asset = state.asset(values[0]) ?: return Shown.GAP
         try {
             val decoder = decoders.decoderFor(project, asset)
             decoder.decode(timeUs = values[2])
