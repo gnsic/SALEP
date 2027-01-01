@@ -236,6 +236,9 @@ class PlaybackTest {
      *
      * Starting and opening videos makes many objects, but only once. So this compares a long run with
      * a short one, and counts only what the two threads of playback make.
+     *
+     * The picture waits for its time with one task per frame. Android 17 makes a new object for every
+     * task of every app, where older versions use one again. So that is measured and left out.
      */
     @Suppress("DEPRECATION")
     @Test
@@ -263,19 +266,42 @@ class PlaybackTest {
             return counts.toList()
         }
 
+        /** What Android itself makes for a task that starts itself again. */
+        fun perTask(): Double {
+            val handler = Handler(threads[1].looper)
+            val done = CountDownLatch(1)
+            var left = 40
+            var count = 0
+            handler.post(object : Runnable {
+                override fun run() {
+                    if (left == 40) Debug.resetThreadAllocCount()
+                    if (left-- > 0) {
+                        handler.postDelayed(this, 1)
+                    } else {
+                        count = Debug.getThreadAllocCount()
+                        done.countDown()
+                    }
+                }
+            })
+            assertTrue(done.await(20, TimeUnit.SECONDS))
+            return count / 40.0
+        }
+
         import()
         val asset = project.state.assets.single().id
         project.apply(Command.drop(project.state.clips.single().id, Grip.CLIP, 150))
         project.insert(asset, project.state.length)
         Debug.startAllocCounting()
         try {
+            val task = perTask()
+            Log.i("SalepTest", "objects that Android makes for a task: $task")
             for ((what, from, most) in listOf(Triple("a gap", 0L, 1), Triple("a clip", 150L, 20))) {
                 count(from, 5)
                 val (short, long) = count(from, 5) to count(from, 45)
                 val perFrame = threads.indices.map { (long[it] - short[it]) / 40.0 }
                 Log.i("SalepTest", "objects per frame in $what: ${perFrame[0]} for the sound, ${perFrame[1]} for the picture")
                 // In a clip, Android makes a few for every buffer of its decoders.
-                assertTrue("$perFrame in $what", perFrame.all { it <= most })
+                assertTrue("$perFrame in $what", perFrame[0] <= most && perFrame[1] - task <= most)
             }
         } finally {
             Debug.stopAllocCounting()
