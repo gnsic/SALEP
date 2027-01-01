@@ -10,7 +10,7 @@ failed=0
 # Android is busy for a while after it starts. A slowed-down decoder would then hardly run at all.
 for _ in $(seq 40); do
   load="$(adb shell cat /proc/loadavg | cut -d ' ' -f 1)"
-  [ "${load%.*}" -lt 3 ] && break
+  [ "${load%.*}" -lt 4 ] && break
   sleep 5
 done
 echo "Load when the tests start: $load"

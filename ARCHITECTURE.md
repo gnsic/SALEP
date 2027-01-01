@@ -380,7 +380,7 @@ Every milestone must also pass `cargo test`, a real APK build, `verify-apk.sh` a
 
 | Risk | Plan |
 |---|---|
-| Indexing long 4K files with `MediaExtractor` may be slow | Ten minutes of 4K took 3 to 9 seconds on CI emulators, with the file in memory. Measure on a real phone before v0.1.0. If it is too slow there, read the MP4 tables directly in Rust. |
+| Indexing long 4K files with `MediaExtractor` may be slow | Ten minutes of 4K took 2 to 9 seconds on CI emulators, with the file in memory. Measure on a real phone before v0.1.0. If it is too slow there, read the MP4 tables directly in Rust. |
 | HDR clips may show wrong colours | Section 6. The app never says colours are right when the decoder did not promise it. |
 | H.264 files made only of open groups are slow to scrub, because decoding starts at the beginning | Accepted, because the frames are right. Check with recordings from real phones. |
 | AAC encoders add a short delay that could shift exported audio | Measure with a click track in M6 and compensate. |
