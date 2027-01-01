@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -144,6 +145,8 @@ fun Timeline(model: AppModel, project: ProjectState) {
             .fillMaxWidth()
             .height(RulerHeight + ClipHeight + Margin * 2)
             .clipToBounds()
+            // Otherwise, a drag that starts at a side would go back to the list of projects.
+            .systemGestureExclusion()
             .onSizeChanged { view.width = it.width }
             .semantics {
                 contentDescription = description

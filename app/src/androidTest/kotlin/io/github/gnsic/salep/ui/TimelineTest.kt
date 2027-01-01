@@ -237,6 +237,15 @@ class TimelineTest {
         checkOneUndoStep(before)
     }
 
+    /** With gesture navigation, the same movement elsewhere on the screen means "back". */
+    @Test
+    fun draggingFromTheEdgeOfTheScreenScrolls() {
+        val (timeline, y) = find("Timeline").let { it to it.exactCenterY() }
+        val edge = timeline.right - 2f
+        touch(listOf(edge to y, edge - 60f.dp() to y), stayMs = 300)
+        waitFor("scrolling") { true.takeIf { onScreen("Timeline") != null && onScreen("00:00:00:00") == null } }
+    }
+
     @Test
     fun twoFingersZoomToSingleFrames() {
         val timeline = find("Timeline")
