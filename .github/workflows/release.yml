@@ -1,8 +1,10 @@
 name: Release
 
-# Runs only for version tags, which are pushed after the owner approves the version. Then the
-# protected `release` environment asks the owner twice: before the signing key is used, and before
-# anything is published. In between, the signed APK can be tried on a phone.
+# Runs only for version tags, which are pushed after the owner approves the version.
+#
+# Without signing secrets, the APK gets a debug key that exists only during this run, and is published
+# at once. With them, the protected `release` environment asks the owner twice: before the signing key
+# is used, and before anything is published. In between, the signed APK can be tried on a phone.
 on:
   push:
     tags: ["v*"]
@@ -19,9 +21,6 @@ jobs:
     name: Check the tag
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions:
-      actions: read
-      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -35,14 +34,6 @@ jobs:
         run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::The tagged commit is not on main"; exit 1; }
       - name: The version has release notes
         run: '[ -s "release-notes/$GITHUB_REF_NAME.md" ] || { echo "::error::release-notes/$GITHUB_REF_NAME.md is missing"; exit 1; }'
-      - name: The release environment needs a reviewer
-        # GitHub creates a missing environment with no protection, which would skip the approval.
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          reviewers="$(gh api "repos/$GITHUB_REPOSITORY/environments/release" \
-            --jq '[.protection_rules[] | select(.type == "required_reviewers")] | length' || echo 0)"
-          [ "$reviewers" = 1 ] || { echo "::error::Add a required reviewer to the 'release' environment first"; exit 1; }
 
   ci:
     name: CI
@@ -55,15 +46,51 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # The signing secrets belong to this environment, so no other workflow or branch can read them.
+    # If it does not exist, GitHub creates it without secrets and without a reviewer.
     environment: release
+    permissions:
+      actions: read
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Use the runner's JDK 21
         run: echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+      - name: Choose the key
+        id: key
+        env:
+          SALEP_KEYSTORE_BASE64: ${{ secrets.SALEP_KEYSTORE_BASE64 }}
+          SALEP_KEYSTORE_PASSWORD: ${{ secrets.SALEP_KEYSTORE_PASSWORD }}
+          SALEP_KEY_ALIAS: ${{ secrets.SALEP_KEY_ALIAS }}
+          SALEP_KEY_PASSWORD: ${{ secrets.SALEP_KEY_PASSWORD }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          missing=""
+          found=0
+          for name in SALEP_KEYSTORE_BASE64 SALEP_KEYSTORE_PASSWORD SALEP_KEY_ALIAS SALEP_KEY_PASSWORD; do
+            if [ -n "${!name}" ]; then found=$((found + 1)); else missing="$missing $name"; fi
+          done
+          if [ "$found" = 0 ]; then
+            # A lost secret must not turn a later release into a debug-signed one.
+            grep -q "signed with a debug key" "release-notes/$GITHUB_REF_NAME.md" \
+              || { echo "::error::There are no signing secrets, and the release notes don't say that a debug key is used"; exit 1; }
+            echo "kind=debug" >> "$GITHUB_OUTPUT"
+          elif [ -z "$missing" ]; then
+            reviewers="$(gh api "repos/$GITHUB_REPOSITORY/environments/release" \
+              --jq '[.protection_rules[] | select(.type == "required_reviewers")] | length' || echo 0)"
+            [ "$reviewers" = 1 ] || { echo "::error::Add a required reviewer to the 'release' environment first"; exit 1; }
+            echo "kind=release" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Some signing secrets are missing:$missing"
+            exit 1
+          fi
       - run: scripts/setup-android.sh
-      - name: Build the signed APK and AAB
+      - name: Build the APK with a debug key
+        if: steps.key.outputs.kind == 'debug'
+        run: ./gradlew assembleRelease
+      - name: Build the APK and the AAB with the release key
+        if: steps.key.outputs.kind == 'release'
         env:
           SALEP_KEYSTORE_BASE64: ${{ secrets.SALEP_KEYSTORE_BASE64 }}
           SALEP_KEYSTORE_PASSWORD: ${{ secrets.SALEP_KEYSTORE_PASSWORD }}
@@ -71,15 +98,12 @@ jobs:
           SALEP_KEY_PASSWORD: ${{ secrets.SALEP_KEY_PASSWORD }}
           SALEP_KEYSTORE_FILE: ${{ runner.temp }}/release.keystore
         run: |
-          for name in SALEP_KEYSTORE_BASE64 SALEP_KEYSTORE_PASSWORD SALEP_KEY_ALIAS SALEP_KEY_PASSWORD; do
-            [ -n "${!name}" ] || { echo "::error::$name is missing in the secrets of the 'release' environment"; exit 1; }
-          done
           trap 'rm -f "$SALEP_KEYSTORE_FILE"' EXIT
           base64 --decode <<< "$SALEP_KEYSTORE_BASE64" > "$SALEP_KEYSTORE_FILE"
           # The configuration cache would write the passwords to disk.
           ./gradlew --no-configuration-cache assembleRelease bundleRelease
       - name: Verify and collect
-        run: scripts/collect-release.sh "$GITHUB_REF_NAME" dist
+        run: scripts/collect-release.sh "$GITHUB_REF_NAME" dist ${{ steps.key.outputs.kind }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release
@@ -99,7 +123,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      - name: Download the approved files
+      - name: Download the verified files
         run: |
           gh run download "$GITHUB_RUN_ID" --name release --dir dist
           cd dist/files && sha256sum --check SHA256SUMS

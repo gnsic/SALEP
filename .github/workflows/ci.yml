@@ -44,10 +44,10 @@ jobs:
         run: scripts/make-licenses.py --check
       - name: Verify the debug APK
         run: scripts/verify-apk.sh app/build/outputs/apk/debug/app-debug.apk
-      - name: Verify the unsigned release APK
-        run: scripts/verify-apk.sh app/build/outputs/apk/release/app-release-unsigned.apk
+      - name: Verify the release APK, and try the steps of a debug-signed release
+        run: scripts/collect-release.sh "v$(sed -nE 's/^version = "([^"]+)"$/\1/p' Cargo.toml)" build/release debug
       - name: The emulators test the same app as the release
-        run: scripts/compare-apks.sh app/build/outputs/apk/release/app-release-unsigned.apk app/build/outputs/apk/smoke/app-smoke.apk
+        run: scripts/compare-apks.sh app/build/outputs/apk/release/app-release.apk app/build/outputs/apk/smoke/app-smoke.apk
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: salep-debug-apk

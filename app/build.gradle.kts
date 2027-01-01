@@ -62,7 +62,8 @@ android {
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             ndk { abiFilters += abis.getValue("release") }
-            signingConfig = signingConfigs.findByName("release")
+            // Without a release key, the debug key signs. `collect-release.sh` checks which one was used.
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
         // The release build for x86_64 emulators. CI runs it to prove that shrinking
         // does not break the bridge. It is never published.
