@@ -188,7 +188,7 @@ def wait_for_clips(what, is_right):
     deadline = time.monotonic() + TIMEOUT
     while time.monotonic() < deadline:
         seen = clips()
-        if is_right(seen):
+        if seen and is_right(seen):
             print("ok:", what, seen)
             return seen
         time.sleep(0.5)
@@ -347,14 +347,19 @@ def main(apk, pictures):
     tap("Redo")
     wait_for_clips("split again", lambda c: c == [first, second])
     second_clip = "Clip 2, salep-bframes.mp4"
+
+    def is_back(c):
+        """The handles of the selected clip cover a part of the other one, but never its start."""
+        return len(c) == 2 and c[0][0] == first[0] and c[1] == second
+
     drag(second_clip, 150, hold=True)
-    wait_for_clips("moved", lambda c: c[0] == first and c[1][0] > second[0] + 50)
+    wait_for_clips("moved", lambda c: c[0][0] == first[0] and c[1][0] > second[0] + 50)
     tap("Undo")
-    wait_for_clips("moved back", lambda c: c == [first, second])
+    wait_for_clips("moved back", is_back)
     drag("End of clip", -100)
     wait_for_clips("trimmed the end", lambda c: c[1][0] == second[0] and c[1][2] < second[2] - 20)
     tap("Undo")
-    wait_for_clips("the end is back", lambda c: c == [first, second])
+    wait_for_clips("the end is back", is_back)
     drag("Start of clip", 100)
     wait_for_clips("trimmed the start", lambda c: c[1][0] > second[0] + 20 and c[1][2] == second[2])
     picture("8-timeline")
