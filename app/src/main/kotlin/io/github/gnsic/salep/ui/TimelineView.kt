@@ -45,7 +45,7 @@ class TimelineView(center: Double = 0.0, pixelsPerFrame: Float = 0f) {
         center += pixels / pixelsPerFrame
     }
 
-    /** Shows [length] frames in the half of the screen after the playhead. */
+    /** Shows [length] frames after the playhead, with room for a handle. */
     fun fit(length: Long, widestFrame: Float) {
         pixelsPerFrame = minOf(fitting(length), widestFrame)
     }
@@ -61,7 +61,7 @@ class TimelineView(center: Double = 0.0, pixelsPerFrame: Float = 0f) {
     private fun positionAt(x: Float): Double = center + (x - width / 2f) / pixelsPerFrame
 
     companion object {
-        private const val FITTED_SHARE = 0.45f
+        private const val FITTED_SHARE = 0.35f
 
         val Saver = Saver<TimelineView, List<Number>>(
             save = { listOf(it.center, it.pixelsPerFrame) },

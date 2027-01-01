@@ -366,7 +366,10 @@ private class TimelineGestures(
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                 hold(down, clip, Grip.CLIP)
             }
-            intent == Intent.TAP -> if (!wasMoving) model.select(clip?.id?.takeIf { it != model.selected })
+            // A tap that stops the clips from flying on, or that only touches a handle, changes nothing.
+            intent == Intent.TAP -> if (!wasMoving && (clip != null || grip == null)) {
+                model.select(clip?.id?.takeIf { it != model.selected })
+            }
             intent != Intent.NOTHING -> scrollOrZoom()
         }
     }
@@ -484,14 +487,14 @@ private class TimelineGestures(
     /** Once per picture on the screen, so that holding still at a side keeps scrolling. */
     suspend fun followFinger() {
         var before = withFrameNanos { it }
+        var (left, right) = finger to finger
         while (model.drag?.isDropped == false) {
             val now = withFrameNanos { it }
             val edge = EdgeWidth.toPx()
-            val share = when {
-                finger < edge -> (finger - edge) / edge
-                finger > view.width - edge -> (finger - view.width + edge) / edge
-                else -> 0f
-            }
+            // A finger that took hold near a side has to go further out before anything scrolls.
+            left = minOf(maxOf(left, finger), edge)
+            right = maxOf(minOf(right, finger), view.width - edge)
+            val share = (minOf(finger - left, 0f) + maxOf(finger - right, 0f)) / edge
             if (share != 0f) {
                 view.scrollBy(share.coerceIn(-1f, 1f) * EdgeSpeed.toPx() * (now - before) / 1_000_000_000f)
                 view.center = view.center.coerceIn(0.0, maxOf(project.length, model.drag?.landing?.clip?.end ?: 0).toDouble())

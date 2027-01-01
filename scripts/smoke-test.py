@@ -61,6 +61,16 @@ def find(name, screen):
     return min(matches, key=lambda n: n.get("content-desc") != name, default=None)
 
 
+def is_enabled(name, screen):
+    """A button's name is a node of its own. Only the button around it says if it is disabled."""
+    node = find(name, screen)
+    if node is None:
+        return False
+    left, top, right, bottom = bounds(node)
+    disabled = [bounds(n) for n in screen if n.get("enabled") == "false"]
+    return not any(l <= left and t <= top and r >= right and b >= bottom for l, t, r, b in disabled)
+
+
 def wait(*names, gone=()):
     """Waits until all names are on screen, and returns what is on it."""
     deadline = time.monotonic() + TIMEOUT
@@ -145,8 +155,7 @@ def import_result(*messages):
             print("ok: the import worked without a warning")
             return None
         # There is something to undo now. A warning may still be on its way, so look once more.
-        undo = find("Undo", screen)
-        worked = undo is not None and undo.get("enabled") == "true"
+        worked = is_enabled("Undo", screen)
         time.sleep(1)
     raise SystemExit("FAIL: the import never ended")
 

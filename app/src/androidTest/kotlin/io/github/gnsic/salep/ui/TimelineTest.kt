@@ -87,7 +87,10 @@ class TimelineTest {
         Rect().also(node::getBoundsInScreen)
     }
 
-    private fun isEnabled(name: String): Boolean = waitFor("seeing $name") { onScreen(name) }.run { refresh() && isEnabled }
+    /** The name of a button is a node of its own, and only the button around it knows if it is disabled. */
+    private fun isEnabled(name: String): Boolean = waitFor("seeing $name") { onScreen(name) }.let { node ->
+        generateSequence(node) { it.parent }.all { it.refresh() && it.isEnabled }
+    }
 
     // The project on disk
 
@@ -187,6 +190,8 @@ class TimelineTest {
         val before = whole
         tap(CLIP)
         val frame = find(CLIP).width() / 90f
+        // Only touching a handle keeps the clip selected, so that it can still be dragged.
+        tap("End of clip")
         dragBy(find("End of clip"), -30 * frame)
         val clip = waitForClips("trimming the end") { it != before }.single()
         assertEquals("only the end moves", 0L to 0L, clip.start to clip.sourceIn)
