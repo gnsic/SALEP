@@ -70,8 +70,14 @@ class TimelineTest {
         for (child in 0 until from.childCount) yieldAll(nodes(from.getChild(child)))
     }
 
-    private fun onScreen(name: String): AccessibilityNodeInfo? = nodes(automation.rootInActiveWindow)
-        .firstOrNull { it.contentDescription?.toString() == name || it.text?.toString() == name }
+    /** Setting the service info clears Android's cache. Without that, this can be what was there before. */
+    private fun everything(): Sequence<AccessibilityNodeInfo> {
+        automation.serviceInfo = automation.serviceInfo
+        return nodes(automation.rootInActiveWindow)
+    }
+
+    private fun onScreen(name: String): AccessibilityNodeInfo? =
+        everything().firstOrNull { it.contentDescription?.toString() == name || it.text?.toString() == name }
 
     private fun <T : Any> waitFor(what: String, look: () -> T?): T {
         val end = SystemClock.uptimeMillis() + TIMEOUT_MS
@@ -79,7 +85,7 @@ class TimelineTest {
             look()?.let { return it }
             SystemClock.sleep(100)
         }
-        val seen = nodes(automation.rootInActiveWindow).mapNotNull { it.contentDescription ?: it.text }.toList()
+        val seen = everything().mapNotNull { it.contentDescription ?: it.text }.toList()
         throw AssertionError("$what never happened. On screen: $seen. Saved: ${saved()}")
     }
 
@@ -286,17 +292,21 @@ class TimelineTest {
         checkOneUndoStep(before)
         tap("Redo")
         waitForClips("redoing") { it.size == 2 }
+        // An edit is saved before it is shown. Until then, the first clip is still the whole one.
+        find(SECOND_CLIP)
 
         // Without the first clip there is a gap, and its video fits in there again.
         tap(CLIP)
         tap("Delete")
         waitForClips("deleting") { it == listOf(second) }
+        waitFor("the deleted clip leaving the screen") { true.takeIf { onScreen("Delete") == null } }
         dragBy(find("Timeline"), timeline.width() / 2f, stayMs = 300)
         find("00:00:00:00")
         tap("Add video")
         tap("cfr.mp4")
         val filled = waitForClips("filling the gap") { it.size == 2 }
         assertEquals(listOf(0L, second.start), listOf(filled[0].start, filled[0].end))
+        find(SECOND_CLIP)
 
         tap(CLIP)
         tap("Fill")
@@ -307,6 +317,7 @@ class TimelineTest {
 
     private companion object {
         const val CLIP = "Clip 1, cfr.mp4"
+        const val SECOND_CLIP = "Clip 2, cfr.mp4"
         const val TIMEOUT_MS = 20_000L
         const val HOLD_MS = 900L
         const val STEPS = 12
