@@ -19,6 +19,8 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.random.Random
 import org.junit.After
@@ -82,8 +84,11 @@ class PlaybackTest {
             preview.attach(window.surface, 320, 180)
             body()
             preview.detach()
-            // Nothing may draw on the window once it is closed.
+            // The last picture has to be read before the window closes.
             window.setOnImageAvailableListener(null, null)
+            val done = CountDownLatch(1)
+            Handler(windowThread.looper).post(done::countDown)
+            assertTrue(done.await(20, TimeUnit.SECONDS))
         }
     }
 
@@ -114,19 +119,40 @@ class PlaybackTest {
 
     @Test
     fun theClockKeepsRealTime() {
+        // Silence, so that even a slow computer never runs out of sound.
         import()
-        // Without the picture, so that even a slow computer has enough time for the sound.
+        project.apply(Command.drop(project.state.clips.single().id, Grip.CLIP, 300))
         val run = playback.play(project, project.state, 0)
-        while (run.frame() == 0L) SystemClock.sleep(1)
-        val began = SystemClock.elapsedRealtimeNanos()
-        val first = run.frame()
-        run.awaitEnd()
-        val took = (SystemClock.elapsedRealtimeNanos() - began) / 1_000_000
-        val expected = (project.state.length - first) * 1_000 / 30
-        Log.i("SalepTest", "playback took $took ms for $expected ms")
-        assertEquals("the last frame stays", project.state.length - 1, run.frame())
-        // The sound card of an emulator takes its sound in bigger pieces than a real one.
-        assertTrue("$took ms instead of $expected ms", abs(took - expected) < 250)
+        fun timeAt(frame: Long): Long {
+            while (run.frame() < frame) SystemClock.sleep(1)
+            return SystemClock.elapsedRealtimeNanos() / 1_000_000
+        }
+        val took = -timeAt(30) + timeAt(120)
+        Log.i("SalepTest", "90 frames at 30 fps took $took ms")
+        assertTrue("$took ms instead of 3000 ms", abs(took - 3_000) < 150)
+    }
+
+    /** At first a sound card reports places where it only stands still. The clock must not run ahead. */
+    @Test
+    fun theClockIsRightFromTheStart() {
+        // Silence, so that even a slow computer never runs out of sound.
+        import()
+        project.apply(Command.drop(project.state.clips.single().id, Grip.CLIP, 300))
+        val ahead = List(8) {
+            val run = playback.play(project, project.state, 0)
+            val places = ArrayList<Pair<Long, Long>>()
+            while (run.frame() < 45) {
+                places += SystemClock.elapsedRealtimeNanos() / 1_000_000 to -run.millisUntil(60)
+                SystemClock.sleep(3)
+            }
+            playback.stop()
+            // Once it has settled, this is when the sound really started.
+            val start = places.takeLast(20).map { (now, place) -> now - place }.sorted()[10]
+            places.filter { (_, place) -> place > -2_000 }.maxOf { (now, place) -> place - (now - start) }
+        }
+        Log.i("SalepTest", "at the start, the clock is at most $ahead ms ahead")
+        // An emulator sometimes stops for a moment, so one start alone says little.
+        assertTrue("$ahead", ahead.sorted()[4] < 100)
     }
 
     @Test
@@ -205,31 +231,55 @@ class PlaybackTest {
         assertEquals(project.state.length - 1, run.frame())
     }
 
-    /** Memory that has to be cleaned up later would make the picture stutter. */
+    /**
+     * Memory that has to be cleaned up later would make the picture stutter.
+     *
+     * Starting and opening videos makes many objects, but only once. So this compares a long run with
+     * a short one, and counts only what the two threads of playback make.
+     */
     @Suppress("DEPRECATION")
     @Test
     fun playingMakesAlmostNoObjects() {
-        fun perFrame(from: Long, to: Long): Double {
-            val run = play(from)
-            while (run.frame() < from + 10) SystemClock.sleep(5)
-            val first = run.frame()
-            Debug.startAllocCounting()
-            while (run.frame() < to) SystemClock.sleep(5)
-            val count = Debug.getGlobalAllocCount()
-            Debug.stopAllocCounting()
-            val frames = run.frame() - first
-            playback.stop()
-            return count.toDouble() / frames
+        val threads = listOf("sound", "preview").map { name ->
+            Thread.getAllStackTraces().keys.filterIsInstance<HandlerThread>().single { it.name == name && it.isAlive }
         }
+
+        fun count(from: Long, frames: Long): List<Int> {
+            val handlers = threads.map { Handler(it.looper) }
+            handlers.forEach { it.post { Debug.resetThreadAllocCount() } }
+            val run = play(from)
+            while (run.frame() < from + frames) SystemClock.sleep(5)
+            playback.stop()
+            preview.show(project, project.state, from)
+            val counts = IntArray(threads.size)
+            val done = CountDownLatch(threads.size)
+            handlers.forEachIndexed { at, handler ->
+                handler.post {
+                    counts[at] = Debug.getThreadAllocCount()
+                    done.countDown()
+                }
+            }
+            assertTrue(done.await(20, TimeUnit.SECONDS))
+            return counts.toList()
+        }
+
         import()
-        val clip = project.state.clips.single()
-        project.apply(Command.drop(clip.id, Grip.CLIP, 60))
-        // Without a window, because a test that reads pictures makes many objects itself.
-        val (gap, clips) = perFrame(0, 50) to perFrame(60, 110)
-        Log.i("SalepTest", "objects per frame: ${"%.1f".format(gap)} in a gap, ${"%.1f".format(clips)} in a clip")
-        // Android makes a few for every buffer of its decoders, and some in other threads.
-        assertTrue("$gap in a gap", gap < 6)
-        assertTrue("$clips in a clip", clips < 40)
+        val asset = project.state.assets.single().id
+        project.apply(Command.drop(project.state.clips.single().id, Grip.CLIP, 150))
+        project.insert(asset, project.state.length)
+        Debug.startAllocCounting()
+        try {
+            for ((what, from, most) in listOf(Triple("a gap", 0L, 1), Triple("a clip", 150L, 20))) {
+                count(from, 5)
+                val (short, long) = count(from, 5) to count(from, 45)
+                val perFrame = threads.indices.map { (long[it] - short[it]) / 40.0 }
+                Log.i("SalepTest", "objects per frame in $what: ${perFrame[0]} for the sound, ${perFrame[1]} for the picture")
+                // In a clip, Android makes a few for every buffer of its decoders.
+                assertTrue("$perFrame in $what", perFrame.all { it <= most })
+            }
+        } finally {
+            Debug.stopAllocCounting()
+        }
     }
 
     /** What SALEP itself does for a frame, without Android's decoders. */
