@@ -2,8 +2,9 @@
 //! What to draw and what to play at a given frame.
 
 use crate::error::Error;
-use crate::model::{AssetId, Project, Rotation, TrackId};
+use crate::model::{Asset, AssetId, Project, Rotation, TrackId};
 use crate::placement::{Rect, place};
+use crate::snap::Span;
 use crate::time::{Frame, Timebase, audio_lead, check_frame, narrow};
 
 /// What a track shows at one frame. `output_us` is the time of that frame.
@@ -42,6 +43,23 @@ pub struct AudioSegment {
     /// Number of samples.
     pub count: i64,
 }
+
+/// One picture in a filmstrip. It stands for the timeline frames from `start` up to but not
+/// including `end`, and shows the first of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Thumbnail {
+    /// The frame it shows.
+    pub start: Frame,
+    /// The frame that the next one shows, or the end of the clip.
+    pub end: Frame,
+    /// The source frame, counted in display order from 0.
+    pub source_frame: i64,
+    /// Its timestamp exactly as the file has it.
+    pub source_us: i64,
+}
+
+/// More would not fit on any screen.
+const MAX_THUMBNAILS: i64 = 10_000;
 
 pub(crate) fn video<'a>(
     project: &Project,
@@ -85,6 +103,62 @@ pub(crate) fn video<'a>(
         rotation: asset.rotation,
         output_us,
     })
+}
+
+/// The thumbnails of a clip that are in view from `from` up to but not including `to`.
+///
+/// Each stands for the smallest power of two of frames that is at least `at_least`. They are
+/// counted from the start of the media, so moving or trimming a clip keeps the same ones, and
+/// zooming out keeps every other one. Only the first can start later, with the clip itself.
+#[allow(clippy::too_many_arguments)] // They are all numbers from one call over the bridge.
+pub(crate) fn filmstrip(
+    asset: &Asset,
+    table: Option<&[i64]>,
+    timebase: Timebase,
+    clip: Span,
+    from: Frame,
+    to: Frame,
+    at_least: Frame,
+    out: &mut Vec<Thumbnail>,
+) -> Result<(), Error> {
+    out.clear();
+    for frame in [clip.start, clip.length, clip.source_in, from, to, at_least] {
+        check_frame(frame)?;
+    }
+    let step = u64::try_from(at_least)
+        .ok()
+        .filter(|n| *n > 0)
+        .and_then(u64::checked_next_power_of_two)
+        .and_then(|n| i64::try_from(n).ok())
+        .ok_or(Error::FrameOutOfRange)?;
+    let (first, last) = (from.max(clip.start), to.min(clip.start + clip.length));
+    if (last - first) / step > MAX_THUMBNAILS {
+        return Err(Error::FrameOutOfRange);
+    }
+    let Some(table) = table.filter(|_| first < last) else {
+        return Ok(());
+    };
+
+    // Added to a timeline frame, this gives the frame of the media.
+    let shift = clip.source_in - clip.start;
+    let mut mark = (first + shift).div_euclid(step) * step;
+    while mark - shift < last {
+        let k = mark.max(clip.source_in);
+        mark += step;
+        let Some(position) = timebase.source_frame(k, table) else {
+            continue;
+        };
+        let Some(us) = table.get(position) else {
+            continue;
+        };
+        out.push(Thumbnail {
+            start: k - shift,
+            end: (mark - shift).min(clip.start + clip.length),
+            source_frame: i64::try_from(position).map_err(|_| Error::FrameOutOfRange)?,
+            source_us: us + asset.origin_us,
+        });
+    }
+    Ok(())
 }
 
 pub(crate) fn audio(

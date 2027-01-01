@@ -116,6 +116,29 @@ impl Timebase {
         ((sevenths - 3).div_euclid(7) + 1).max(0)
     }
 
+    /// The smallest round distance between marks on a ruler that is at least `at_least` frames:
+    /// a whole fraction of a second, or a usual number of seconds, minutes or hours. It counts
+    /// like [`Timebase::timecode`].
+    pub fn ruler_step(self, at_least: Frame) -> Result<Frame, Error> {
+        check_frame(at_least)?;
+        if at_least < 1 {
+            return Err(Error::FrameOutOfRange);
+        }
+        let fps = i64::from(self.num.div_ceil(self.den));
+        let parts = (1..fps).filter(|part| fps % part == 0);
+        let (seconds, hour) = ([1, 2, 5, 10, 15, 30], 3600);
+        let times = [1, 60]
+            .into_iter()
+            .flat_map(|unit| seconds.map(|n| n * unit * fps));
+        // From an hour on, twice as far each time.
+        let hours = std::iter::successors(Some(hour * fps), |step| step.checked_mul(2));
+        parts
+            .chain(times)
+            .chain(hours)
+            .find(|step| *step >= at_least)
+            .ok_or(Error::FrameOutOfRange)
+    }
+
     /// `HH:MM:SS:FF`, counting whole frames without dropping numbers.
     pub fn timecode(self, frame: Frame) -> Result<String, Error> {
         check_frame(frame)?;

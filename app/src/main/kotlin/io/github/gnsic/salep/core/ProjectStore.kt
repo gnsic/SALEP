@@ -112,7 +112,8 @@ class ProjectStore(private val root: File) {
  * When an edit returns, it is already saved. If saving fails, the edit throws [IOException],
  * but it has still happened: [state] is up to date and [save] can be tried again.
  *
- * Edits need one thread at a time. [resolveVideo], [index] and [timecode] can be used from any thread.
+ * Edits need one thread at a time. What only asks Rust something can be used from any thread:
+ * [index], [resolveVideo], [timecode], [snap], [drag], [filmstrip] and [rulerStep].
  */
 class SavedProject internal constructor(
     val number: Int,
@@ -135,13 +136,16 @@ class SavedProject internal constructor(
 
     fun redo() = edit { project.redo() }
 
-    /** Adds media and a clip of all of it at the end of the track, as one edit. */
-    fun import(media: JSONObject, index: FrameIndex) = edit {
-        val asset = project.import(media, index, state.track)
+    /** Adds media and a clip of it where [insert] would put one, as one edit. */
+    fun import(media: JSONObject, index: FrameIndex, frame: Long) = edit {
+        val asset = project.import(media, index, state.track, frame)
         indexes[asset] = index
         unsavedIndexes += asset
         project.state()
     }
+
+    /** Adds another clip of [asset]: in the gap at [frame], or at the end if there is none. */
+    fun insert(asset: Long, frame: Long) = edit { project.insert(state.track, asset, frame) }
 
     /** Gives an asset the index it has lost. This is not an edit. */
     fun restoreIndex(asset: Long, index: FrameIndex) {
@@ -159,6 +163,16 @@ class SavedProject internal constructor(
     fun resolveVideo(track: Long, frame: Long, out: LongArray): Int = project.resolveVideo(track, frame, out)
 
     fun timecode(frame: Long): String = project.timecode(frame)
+
+    fun snap(frame: Long, threshold: Long): Long = project.snap(frame, threshold)
+
+    fun drag(clip: Clip, grip: Grip, frame: Long, playhead: Long, threshold: Long): Landing =
+        project.drag(clip, grip, frame, playhead, threshold)
+
+    fun filmstrip(clip: Clip, from: Long, to: Long, atLeast: Long): List<Thumbnail> =
+        project.filmstrip(clip, from, to, atLeast)
+
+    fun rulerStep(atLeast: Long): Long = project.rulerStep(atLeast)
 
     fun save() {
         isSaved = false

@@ -1,0 +1,326 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package io.github.gnsic.salep.ui
+
+import android.content.Intent
+import android.graphics.Rect
+import android.os.SystemClock
+import android.view.InputDevice
+import android.view.MotionEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import androidx.test.platform.app.InstrumentationRegistry
+import io.github.gnsic.salep.MainActivity
+import io.github.gnsic.salep.core.Canvas
+import io.github.gnsic.salep.core.Clip
+import io.github.gnsic.salep.core.Project
+import io.github.gnsic.salep.core.ProjectStore
+import io.github.gnsic.salep.core.SalepCoreException
+import io.github.gnsic.salep.core.Timebase
+import io.github.gnsic.salep.media.Fixtures
+import io.github.gnsic.salep.media.VideoFile
+import java.io.File
+import java.io.IOException
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+/**
+ * Puts real fingers on the timeline of the real app.
+ *
+ * What an edit did is read from the project file, because an edit counts only once it is saved. The
+ * project is opened from disk, so at first there is nothing to undo: if Undo is off again after one
+ * tap, the gesture was one step.
+ */
+class TimelineTest {
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val automation = instrumentation.uiAutomation
+    private val density = Fixtures.context.resources.displayMetrics.density
+    private val root = File(Fixtures.context.filesDir, "projects")
+    private var number = 0
+    private lateinit var activity: MainActivity
+
+    /** One clip of 90 frames. */
+    @Before
+    fun openProject() {
+        root.deleteRecursively()
+        ProjectStore(root).create("Touch", Timebase.FPS_30, Canvas(320, 180)).use { project ->
+            number = project.number
+            val info = VideoFile.open(Fixtures.context, Fixtures.uri("cfr")).use { it.read() }
+            project.import(info.toJson(), info.index, 0)
+        }
+        val start = Intent(Fixtures.context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        activity = instrumentation.startActivitySync(start) as MainActivity
+        tap("Touch")
+        find(CLIP)
+    }
+
+    @After
+    fun close() {
+        instrumentation.runOnMainSync { activity.finish() }
+        instrumentation.waitForIdleSync()
+        root.deleteRecursively()
+    }
+
+    // Looking at the screen
+
+    private fun nodes(from: AccessibilityNodeInfo?): Sequence<AccessibilityNodeInfo> = sequence {
+        if (from == null) return@sequence
+        yield(from)
+        for (child in 0 until from.childCount) yieldAll(nodes(from.getChild(child)))
+    }
+
+    /** Setting the service info clears Android's cache. Without that, this can be what was there before. */
+    private fun everything(): Sequence<AccessibilityNodeInfo> {
+        automation.serviceInfo = automation.serviceInfo
+        return nodes(automation.rootInActiveWindow)
+    }
+
+    private fun onScreen(name: String): AccessibilityNodeInfo? =
+        everything().firstOrNull { it.contentDescription?.toString() == name || it.text?.toString() == name }
+
+    private fun <T : Any> waitFor(what: String, look: () -> T?): T {
+        val end = SystemClock.uptimeMillis() + TIMEOUT_MS
+        while (SystemClock.uptimeMillis() < end) {
+            look()?.let { return it }
+            SystemClock.sleep(100)
+        }
+        val seen = everything().mapNotNull { it.contentDescription ?: it.text }.toList()
+        throw AssertionError("$what never happened. On screen: $seen. Saved: ${saved()}")
+    }
+
+    private fun find(name: String): Rect = waitFor("seeing $name") { onScreen(name) }.let { node ->
+        Rect().also(node::getBoundsInScreen)
+    }
+
+    /** The name of a button is a node of its own, and only the button around it knows if it is disabled. */
+    private fun isEnabled(name: String): Boolean = waitFor("seeing $name") { onScreen(name) }.let { node ->
+        generateSequence(node) { it.parent }.all { it.refresh() && it.isEnabled }
+    }
+
+    // The project on disk
+
+    /** Null while the file is being replaced. */
+    private fun saved(): List<Clip>? = try {
+        Project.open(File(root, "$number/project.json").readBytes()).use { it.state().clips }
+    } catch (_: SalepCoreException) {
+        null
+    } catch (_: IOException) {
+        null
+    }
+
+    private fun waitForClips(what: String, isRight: (List<Clip>) -> Boolean): List<Clip> =
+        waitFor(what) { saved()?.takeIf(isRight) }
+
+    private fun checkOneUndoStep(before: List<Clip>) {
+        waitFor("Undo being possible") { true.takeIf { isEnabled("Undo") } }
+        tap("Undo")
+        waitForClips("undoing") { it == before }
+        waitFor("nothing being left to undo") { true.takeIf { !isEnabled("Undo") } }
+    }
+
+    // Fingers
+
+    /** Each finger goes through its own places in a straight line. */
+    private fun touch(vararg fingers: List<Pair<Float, Float>>, holdMs: Long = 0, stayMs: Long = 0) {
+        val began = SystemClock.uptimeMillis()
+        val ids = Array(fingers.size) { finger ->
+            MotionEvent.PointerProperties().apply {
+                id = finger
+                toolType = MotionEvent.TOOL_TYPE_FINGER
+            }
+        }
+
+        fun send(action: Int, count: Int, place: (List<Pair<Float, Float>>) -> Pair<Float, Float>) {
+            val places = Array(count) { finger ->
+                MotionEvent.PointerCoords().apply {
+                    place(fingers[finger]).let { (toX, toY) ->
+                        x = toX
+                        y = toY
+                    }
+                    pressure = 1f
+                    size = 1f
+                }
+            }
+            val event = MotionEvent.obtain(
+                began, SystemClock.uptimeMillis(), action, count, ids, places, 0, 0, 1f, 1f, 0, 0,
+                InputDevice.SOURCE_TOUCHSCREEN, 0,
+            )
+            assertTrue("the event was refused", automation.injectInputEvent(event, true))
+            event.recycle()
+        }
+
+        val extra = { action: Int, finger: Int -> action or (finger shl MotionEvent.ACTION_POINTER_INDEX_SHIFT) }
+        send(MotionEvent.ACTION_DOWN, 1) { it.first() }
+        for (finger in 1 until fingers.size) send(extra(MotionEvent.ACTION_POINTER_DOWN, finger), finger + 1) { it.first() }
+        SystemClock.sleep(holdMs)
+        for (leg in 0 until fingers[0].size - 1) {
+            for (step in 1..STEPS) {
+                send(MotionEvent.ACTION_MOVE, fingers.size) { places ->
+                    val (from, to) = places[leg] to places[leg + 1]
+                    val share = step.toFloat() / STEPS
+                    from.first + (to.first - from.first) * share to from.second + (to.second - from.second) * share
+                }
+                SystemClock.sleep(STEP_MS)
+            }
+        }
+        // Without moving any more, so that nothing flies on after the finger is gone.
+        for (wait in 0..stayMs / STEP_MS) {
+            send(MotionEvent.ACTION_MOVE, fingers.size) { it.last() }
+            SystemClock.sleep(STEP_MS)
+        }
+        for (finger in fingers.size - 1 downTo 1) {
+            send(extra(MotionEvent.ACTION_POINTER_UP, finger), finger + 1) { it.last() }
+        }
+        send(MotionEvent.ACTION_UP, 1) { it.last() }
+    }
+
+    private fun tap(name: String) = find(name).let { at ->
+        val place = at.exactCenterX() to at.exactCenterY()
+        touch(listOf(place))
+    }
+
+    private fun dragBy(from: Rect, pixels: Float, holdMs: Long = 0, stayMs: Long = 200) {
+        val (x, y) = from.exactCenterX() to from.exactCenterY()
+        touch(listOf(x to y, x + pixels to y), holdMs = holdMs, stayMs = stayMs)
+    }
+
+    private fun Float.dp() = this * density
+
+    private val whole get() = saved()!!
+
+    // The tests
+
+    @Test
+    fun draggingTheEndTrimsInOneStep() {
+        val before = whole
+        val place = find(CLIP)
+        tap(CLIP)
+        find("End of clip")
+        assertEquals("selecting a clip moved it", place, find(CLIP))
+        val frame = place.width() / 90f
+        // Only touching a handle keeps the clip selected, so that it can still be dragged.
+        tap("End of clip")
+        dragBy(find("End of clip"), -30 * frame)
+        val clip = waitForClips("trimming the end") { it != before }.single()
+        assertEquals("only the end moves", 0L to 0L, clip.start to clip.sourceIn)
+        // The finger has to move a little before it counts as a drag.
+        assertTrue("$clip", clip.length in 60L..72L)
+        checkOneUndoStep(before)
+    }
+
+    @Test
+    fun draggingTheStartTrimsInOneStep() {
+        val before = whole
+        tap(CLIP)
+        val frame = find(CLIP).width() / 90f
+        dragBy(find("Start of clip"), 30 * frame)
+        val clip = waitForClips("trimming the start") { it != before }.single()
+        assertEquals("the pictures stay where they are", clip.start, clip.sourceIn)
+        assertEquals("the end stays", 90, clip.end)
+        assertTrue("$clip", clip.start in 18L..30L)
+        checkOneUndoStep(before)
+    }
+
+    @Test
+    fun holdingAClipMovesItInOneStep() {
+        val before = whole
+        dragBy(find(CLIP), 120f.dp(), holdMs = HOLD_MS)
+        val clip = waitForClips("moving") { it != before }.single()
+        assertEquals("only the start changes", before.single().copy(start = clip.start), clip)
+        assertTrue("$clip", clip.start > 20)
+        checkOneUndoStep(before)
+    }
+
+    @Test
+    fun holdingAClipAtTheSideScrolls() {
+        val before = whole
+        val (clip, timeline) = find(CLIP) to find("Timeline")
+        val visible = 90L * timeline.width() / clip.width()
+        dragBy(clip, timeline.right - 8 - clip.exactCenterX(), holdMs = HOLD_MS, stayMs = 1_500)
+        val moved = waitForClips("moving far") { it != before }.single()
+        assertTrue("$moved, and $visible frames are visible", moved.start > visible)
+        checkOneUndoStep(before)
+    }
+
+    /** With gesture navigation, the same movement elsewhere on the screen means "back". */
+    @Test
+    fun draggingFromTheEdgeOfTheScreenScrolls() {
+        val (timeline, y) = find("Timeline").let { it to it.exactCenterY() }
+        val edge = timeline.right - 2f
+        touch(listOf(edge to y, edge - 60f.dp() to y), stayMs = 300)
+        waitFor("scrolling") { true.takeIf { onScreen("Timeline") != null && onScreen("00:00:00:00") == null } }
+    }
+
+    @Test
+    fun twoFingersZoomToSingleFrames() {
+        val timeline = find("Timeline")
+        val (x, y) = timeline.exactCenterX() to find(CLIP).exactCenterY()
+        repeat(4) {
+            touch(listOf(x - 40f.dp() to y, x - 170f.dp() to y), listOf(x + 40f.dp() to y, x + 170f.dp() to y))
+        }
+        find("00:00:00:00")
+
+        // A frame is 100 dp wide now. Each thumbnail shows the number of its own frame.
+        for (first in listOf(0, 1)) {
+            waitFor("seeing frames ${first}, ${first + 1}") {
+                val screen = automation.takeScreenshot() ?: return@waitFor null
+                val top = find(CLIP).top
+                val seen = listOf(0, 1).map { Fixtures.numberIn(screen, (x + it * 100f.dp()).toInt(), top, 99.5f.dp().toInt(), 56f.dp().toInt()) }
+                true.takeIf { seen == listOf(first, first + 1) }
+            }
+            if (first == 0) {
+                val from = x + 60f.dp()
+                touch(listOf(from to y, from - 110f.dp() to y), stayMs = 300)
+                find("00:00:00:01")
+            }
+        }
+        assertEquals("looking changed the project", 1, whole.size)
+    }
+
+    @Test
+    fun theOtherEditsWorkToo() {
+        val before = whole
+        val timeline = find("Timeline")
+        // Scrolls about a third of the clip away.
+        dragBy(timeline, -find(CLIP).width() / 3f, stayMs = 300)
+        waitFor("being able to split") { true.takeIf { isEnabled("Split") } }
+        tap("Split")
+        val (first, second) = waitForClips("splitting") { it.size == 2 }
+        assertEquals(listOf(0L, first.end, 90L), listOf(first.start, second.start, second.end))
+        assertEquals("the cut hides no frame", first.length, second.sourceIn)
+        checkOneUndoStep(before)
+        tap("Redo")
+        waitForClips("redoing") { it.size == 2 }
+        // An edit is saved before it is shown. Until then, the first clip is still the whole one.
+        find(SECOND_CLIP)
+
+        // Without the first clip there is a gap, and its video fits in there again.
+        tap(CLIP)
+        tap("Delete")
+        waitForClips("deleting") { it == listOf(second) }
+        waitFor("the deleted clip leaving the screen") { true.takeIf { onScreen("Delete") == null } }
+        dragBy(find("Timeline"), timeline.width() / 2f, stayMs = 300)
+        find("00:00:00:00")
+        tap("Add video")
+        tap("cfr.mp4")
+        val filled = waitForClips("filling the gap") { it.size == 2 }
+        assertEquals(listOf(0L, second.start), listOf(filled[0].start, filled[0].end))
+        find(SECOND_CLIP)
+
+        tap(CLIP)
+        tap("Fill")
+        waitForClips("filling the canvas") { it[0].fills && !it[1].fills }
+        tap("Delete and close gap")
+        waitForClips("closing the gap") { it == listOf(second.copy(start = 0)) }
+    }
+
+    private companion object {
+        const val CLIP = "Clip 1, cfr.mp4"
+        const val SECOND_CLIP = "Clip 2, cfr.mp4"
+        const val TIMEOUT_MS = 20_000L
+        const val HOLD_MS = 900L
+        const val STEPS = 12
+        const val STEP_MS = 16L
+    }
+}

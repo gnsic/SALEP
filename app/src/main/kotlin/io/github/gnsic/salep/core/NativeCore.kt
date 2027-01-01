@@ -8,7 +8,7 @@ package io.github.gnsic.salep.core
  * refuses. JSON is UTF-8. Section 5 of `ARCHITECTURE.md` describes the values.
  */
 object NativeCore {
-    /** Stands for "no playhead" and "no clip" in [snap], and for "no track" in [assetAdd]. */
+    /** Stands for "no playhead" in [snap] and [drag], "no clip" in [snap], and "no track" in [assetAdd]. */
     const val NONE = -1L
 
     /** What [resolveVideo] returns. */
@@ -22,6 +22,17 @@ object NativeCore {
     /** How many values [resolveAudio] writes for each segment. */
     const val AUDIO_VALUES = 4
 
+    /** What a finger holds in [drag]: the whole clip, its first frame, or its end. */
+    const val GRIP_CLIP = 0
+    const val GRIP_START = 1
+    const val GRIP_END = 2
+
+    /** How many values [drag] and [place] write: start, length, and frames skipped in the media. */
+    const val SPAN_VALUES = 3
+
+    /** How many values [filmstrip] writes for each thumbnail. */
+    const val THUMBNAIL_VALUES = 4
+
     init {
         System.loadLibrary("salep_jni")
     }
@@ -34,10 +45,17 @@ object NativeCore {
     external fun projectClose(project: Long)
 
     /**
-     * Returns the new asset's ID. Unless [appendTo] is [NONE], a clip of the whole video also goes
-     * at the end of that track, in the same undo step.
+     * Returns the new asset's ID. Unless [track] is [NONE], a clip of it also goes where [place] says
+     * for [frame], in the same undo step.
      */
-    external fun assetAdd(project: Long, metaJson: ByteArray, timestampsUs: LongArray, appendTo: Long): Long
+    external fun assetAdd(
+        project: Long,
+        metaJson: ByteArray,
+        timestampsUs: LongArray,
+        track: Long,
+        frame: Long,
+    ): Long
+
     external fun assetAttachIndex(project: Long, asset: Long, timestampsUs: LongArray)
 
     external fun apply(project: Long, commandJson: ByteArray): ByteArray
@@ -53,6 +71,44 @@ object NativeCore {
         threshold: Long,
         excludeClip: Long,
     ): Long
+
+    /**
+     * Where a clip would be if the finger that drags it let go at [frame]. Fills [out] with that,
+     * and returns the frame to put in the matching command, which then never fails.
+     */
+    external fun drag(
+        project: Long,
+        clip: Long,
+        grip: Int,
+        frame: Long,
+        playhead: Long,
+        threshold: Long,
+        out: LongArray,
+    ): Long
+
+    /** Fills [out] with where a new clip of [asset] goes when the playhead is at [frame]. */
+    external fun place(project: Long, track: Long, asset: Long, frame: Long, out: LongArray)
+
+    /**
+     * Finds the thumbnails of a clip between two timeline frames. Each stands for the smallest
+     * power of two of frames that is at least [atLeast]. The clip may be one that is being dragged.
+     *
+     * Returns how many there are. If [out] is too small for them, it is not changed.
+     */
+    external fun filmstrip(
+        project: Long,
+        asset: Long,
+        start: Long,
+        length: Long,
+        sourceIn: Long,
+        from: Long,
+        to: Long,
+        atLeast: Long,
+        out: LongArray,
+    ): Int
+
+    /** The smallest round number of frames between two ruler marks that is at least [atLeast]. */
+    external fun rulerStep(project: Long, atLeast: Long): Long
 
     /** Fills [out] and returns one of the `VIDEO_` values. */
     external fun resolveVideo(project: Long, track: Long, frame: Long, out: LongArray): Int

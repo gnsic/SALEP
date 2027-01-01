@@ -44,6 +44,7 @@ object Type {
     val title = base.copy(fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.Medium)
     val body = base.copy(fontSize = 16.sp, lineHeight = 22.sp)
     val small = base.copy(fontSize = 14.sp, lineHeight = 20.sp, color = Palette.dim)
+    val tiny = base.copy(fontSize = 12.sp, lineHeight = 16.sp, color = Palette.dim)
 }
 
 /** The smallest side of anything that can be touched. */

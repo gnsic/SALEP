@@ -2,7 +2,7 @@
 
 SALEP is a precise, offline Android video editor. Rust owns every editing decision. Kotlin owns the screen and the media hardware.
 
-**Status:** milestone M3 (import and exact preview). The timeline is M4.
+**Status:** milestone M4 (the timeline). Playback with sound is M5.
 
 | Fixed decision | Value |
 |---|---|
@@ -33,7 +33,8 @@ Dependencies point one way: `ui` → `media` → `core` → `salep-jni` → `sal
 
 | Question | Decided by |
 |---|---|
-| Where can a clip go? Where does a drag snap? | Rust |
+| Where can a clip go? Where does a drag snap, and where does it have to stop? | Rust |
+| Which source frame does each thumbnail show? How far apart are the ruler's marks? | Rust |
 | Which source frame appears at project frame *n*, and where on the canvas? | Rust |
 | Which audio samples play between two frames? | Rust |
 | How is that frame decoded, drawn, played or encoded? | Kotlin |
@@ -207,7 +208,7 @@ The model supports several tracks. v0.1.0 creates one.
 
 | Command | Effect |
 |---|---|
-| `addAsset` | Registers imported media, and can put all of it at the end of a track in the same step (sent through `assetAdd`, because it carries the timestamp table) |
+| `addAsset` | Registers imported media, and can also add a clip of it in the same step (sent through `assetAdd`, because it carries the timestamp table) |
 | `insertClip` | Places part of an asset at a frame |
 | `moveClip` | Changes `start` |
 | `trimStart`, `trimEnd` | Moves one edge to a frame; the picture under the other frames does not shift |
@@ -245,6 +246,15 @@ indexes   asset ID -> timestamp table
 
 Snap targets are frame 0, the playhead and every clip edge except those of the clip being dragged. When a whole clip moves, both of its edges are tested. The nearest target within the threshold wins, and a tie goes to the earlier frame. The playhead can be left out, because it must not snap to itself. A drag past the start stops at frame 0.
 
+**A drag only shows what it can do.** While a finger holds a clip, `drag` snaps in the same way, but only to places where the edit works. If there is none near enough, it takes the nearest place that does:
+
+- A moved clip goes to the nearest gap that it fits in. There is always room after the last clip.
+- A trimmed edge stops at the next clip, at the end of the media, or when one frame is left.
+
+So the clip on the screen is always where it will be, and the command on release never fails. Of two places that are equally near, the earlier one wins.
+
+**New clips** use the gap at the playhead: they start at the playhead and stop at the next clip. If there is no gap there, all of the media goes after the last clip. Nothing that is already there moves.
+
 ### 4.4 Files
 
 ```
@@ -253,7 +263,7 @@ files/projects/<n>/index/<asset>.pts timestamps and keyframes as read from the m
 ```
 
 - Every committed edit autosaves. Rust produces the bytes and Kotlin writes them with Android's `AtomicFile`, so a crash leaves either the old or the new version.
-- **An edit is saved before it is shown.** Edits, undo and redo run on one background thread: change the project in Rust, write the file, then update the screen. If you can see an edit, it survives the app being killed. M4 measures what this costs while dragging.
+- **An edit is saved before it is shown.** Edits, undo and redo run on one background thread: change the project in Rust, write the file, then update the screen. If you can see an edit, it survives the app being killed. A drag saves once, when the finger lifts. On CI's Android 10 emulator, one edit in a project of 301 clips takes 7 ms with saving; `ProjectStoreTest` measures it.
 - New `.pts` files are written before `project.json`, so a saved project never lacks one. If one is damaged or lost, the app reads the video again when the project opens.
 - If a save fails, for example because the phone is full, the edit stays in memory, the editor says it isn't saved and offers to save again. Leaving asks first.
 - Deleting renames the folder to `<n>.deleted` first, so an interrupted delete is finished the next time the list is read.
@@ -273,23 +283,31 @@ One Kotlin object, `io.github.gnsic.salep.core.NativeCore`, declares every `exte
 | `projectOpen(json)` | Project handle |
 | `projectSerialize(handle)` | Project file bytes |
 | `projectClose(handle)` | Nothing |
-| `assetAdd(handle, metaJson, timestampsUs, appendTo)` | New asset ID; the table is kept until the project closes. If `appendTo` is a track, a clip of the whole video also goes at its end, as one undo step. Timestamps are passed exactly as the file has them, in any order; Rust sorts and shifts them. |
+| `assetAdd(handle, metaJson, timestampsUs, track, frame)` | New asset ID; the table is kept until the project closes. Unless `track` is `NONE`, a clip of it also goes where `place` says, as one undo step. Timestamps are passed exactly as the file has them, in any order; Rust sorts and shifts them. |
 | `assetAttachIndex(handle, assetId, timestampsUs)` | Nothing; used once per asset after opening, never after undo or redo |
 | `apply(handle, commandJson)` | New state |
 | `undo(handle)`, `redo(handle)` | New state |
 | `snapshot(handle)` | Current state |
 | `snap(handle, frame, length, playhead, threshold, excludeClip)` | Snapped frame. `NONE` (-1) means no playhead or no clip. |
+| `drag(handle, clip, grip, frame, playhead, threshold, out)` | The frame for the matching command; fills `out` with the clip as it would be (section 4.3). `grip` is the whole clip, its start or its end. |
+| `place(handle, track, asset, frame, out)` | Nothing; fills `out` with where a new clip goes (section 4.3) |
+| `filmstrip(handle, asset, start, length, sourceIn, from, to, atLeast, out)` | Thumbnail count; fills `out` if it is large enough for all of them (section 6) |
+| `rulerStep(handle, atLeast)` | The smallest round distance between ruler marks that is at least `atLeast` frames: a whole fraction of a second, or a usual number of seconds, minutes or hours |
 | `resolveVideo(handle, track, frame, out)` | Status; fills `out` |
 | `resolveAudio(handle, track, startFrame, endFrame, out)` | Segment count; fills `out` if it is large enough for all of them |
 | `timecode(handle, frame)` | `HH:MM:SS:FF`, non-drop |
 
 All JSON crosses as UTF-8 bytes, because JNI strings store emoji differently.
 
-**State** is JSON: the project plus its length in frames, a revision number, whether undo and redo are available, and, for each asset, its usable length and whether its timestamp table is attached. A command looks like `{"type":"split","clip":3,"at":120}`.
+**State** is JSON: the project plus its length in frames, a revision number, whether undo and redo are available, and, for each asset, its usable length, its upright size and whether its timestamp table is attached. A command looks like `{"type":"split","clip":3,"at":120}`.
 
 **Per-frame calls** fill a reused `LongArray`, so playback allocates nothing:
 - `resolveVideo`: asset ID, source frame index, source timestamp in the file, x, y, width and height in 1/256 canvas pixels, rotation, and output timestamp. The rectangle is for the upright picture (section 3.1). The status says whether the frame is a picture, a gap or missing media.
 - `resolveAudio`: for each segment, asset ID, timeline sample, source sample and sample count. The source sample counts from the start of the audio track, with the audio/video offset already applied (section 2.5). It can be negative, which means silence.
+
+**Calls while a finger moves** return numbers in the same way:
+- `drag` and `place`: start, length, and frames skipped in the media.
+- `filmstrip`: for each thumbnail, its first timeline frame, the frame after its last, source frame index, and source timestamp in the file. It takes the clip's numbers instead of its ID, so it also works for a clip that is being dragged.
 
 **Safety rules**
 - Handles are registry IDs, never raw pointers. A closed or invalid handle throws an exception.
@@ -306,7 +324,10 @@ All JSON crosses as UTF-8 bytes, because JNI strings store emoji differently.
 - **Which keyframe:** the index lists every keyframe, because Android's own search can return one *after* the target. A keyframe is *open* when frames shown before it are stored after it. HEVC decoders can start there. For H.264, Android's own decoder then loses and damages later frames, so decoding starts at the last keyframe that is not open.
 - **HDR:** on Android 12 and later the decoder is asked to convert HDR to normal colours, and says whether it will. If not, the app warns after the import. If the phone has no decoder at all, the import is refused.
 - **Render:** `MediaCodec` decodes to a `SurfaceTexture`, and OpenGL ES 3.0 draws it onto a canvas-sized framebuffer. Preview and export share this renderer, so they match.
-- **Filmstrip:** thumbnails are cached in memory by asset, source frame and height. The spacing between them is the smallest power of two of frames that fits a thumbnail, down to one per frame at full zoom. Visible thumbnails decode first, and requests that scroll off screen are cancelled.
+- **Filmstrip:** thumbnails are cached in memory by asset, source frame and height. The spacing between them is the smallest power of two of frames that fits a thumbnail, down to one per frame at full zoom. Visible thumbnails decode first, and requests that scroll off screen are cancelled, even halfway through decoding. Each one shows exactly its source frame, with the same decoder and renderer as the preview. Until it is ready, its place stays grey.
+- **Where thumbnails are:** they are counted from the start of the media, not of the clip. Moving, trimming or splitting a clip therefore reuses them, and zooming out keeps every other one. Only the first can be in between: it shows the clip's first frame, never one that was trimmed away.
+- **Decoders:** phones have few, so the filmstrip frees its own after two seconds without work.
+- **Timeline:** the playhead stays in the middle and the clips move under it, so zooming always stays on the current frame. `TimelineView` turns pixels into frames and back, and nothing else does. A drag from the side of the screen edits; it is never Android's gesture for going back.
 - **Audio:** each source is decoded and resampled to 48 kHz stereo by a small built-in resampler. Sample positions count from the start of the audio track, so seeking to a sample gives the same position as playing up to it.
 - **Playback:** `AudioTrack` is the clock. Preview may drop frames to keep up with it.
 - **Export:** H.264 and AAC in MP4, written straight to the file you choose. **Export never drops a frame**; it waits for each one. Some encoders accept only landscape sizes, such as 1920×1088 at most. For a portrait canvas, export then encodes the picture on its side and marks the file as rotated with `MediaMuxer.setOrientationHint`, so it plays upright. M6 tests this on Android 10, whose emulator has such an encoder.
@@ -327,6 +348,8 @@ All JSON crosses as UTF-8 bytes, because JNI strings store emoji differently.
 | Autosave | `ProjectStoreTest` stops a save halfway, makes one fail, and opens damaged files | CI emulator |
 | Minified release build | The `smoke` build type is the release build compiled for `x86_64`. `smoke-test.py` uses it like a person: it creates, edits, undoes, renames and deletes a project, and kills the app right after an edit, an undo, a rename and a delete to check that nothing is lost. It also makes Rust refuse a size, because shrinking can break JNI names and exceptions, and measures every touch target. | CI emulator |
 | Decode and export accuracy | `ExactFrameTest` reads the number that every frame of a test clip shows, in order, backwards and in random jumps. It also jumps around the end of each clip. CI gives Android's decoders the lowest priority, so that a picture shown too early is caught. `PreviewTest` reads it from a window while the canvas and the window change. The smoke test reads it from the screen after importing with the system's file picker. | CI emulator |
+| Filmstrip | `FilmstripTest` reads the number in every thumbnail, and checks their order, the cache, and that nothing is made that has left the screen. | CI emulator |
+| Timeline | `TimelineTest` puts one or two real fingers on the real screen. It reads the result from the project file, checks that each drag is one undo step, and reads frame numbers from the filmstrip at single-frame zoom. The smoke test makes the same edits in the minified build. | CI emulator |
 | Import | `VideoFileTest` compares times, sizes and the sound's start with FFmpeg's. `IndexSpeedTest` prints how long reading takes. | CI emulator |
 | APK contents | `scripts/verify-apk.sh` | Local and CI |
 | Real hardware | Manual check on an arm64 phone before each release | You |

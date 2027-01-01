@@ -2,9 +2,6 @@
 package io.github.gnsic.salep.media
 
 import android.content.Context
-import android.os.Handler
-import android.os.HandlerThread
-import androidx.core.net.toUri
 import io.github.gnsic.salep.core.NativeCore
 import io.github.gnsic.salep.core.ProjectState
 import io.github.gnsic.salep.core.SavedProject
@@ -28,12 +25,9 @@ enum class Shown {
  * Rust says which picture goes where, [VideoDecoder] fetches it, and [canvas] draws it. Use it
  * on one thread that has an [Egl] context.
  */
-class FrameRenderer(private val context: Context) : Closeable {
+class FrameRenderer(context: Context) : Closeable {
     private val values = LongArray(NativeCore.VIDEO_VALUES)
-    private val events = HandlerThread("decoder events").apply { start() }
-    private val eventHandler = Handler(events.looper)
-    private var decoder: VideoDecoder? = null
-    private var decoding: Any? = null
+    private val decoders = DecoderHolder(context)
 
     /** Holds the finished picture. */
     val canvas = CanvasRenderer()
@@ -55,8 +49,11 @@ class FrameRenderer(private val context: Context) : Closeable {
     }
 
     private fun drawPicture(project: SavedProject, state: ProjectState): Shown {
+        // An edit may have just put a new video here. It comes with the next state, and this one
+        // has nothing at this frame.
+        val asset = state.assets.firstOrNull { it.id == values[0] } ?: return Shown.GAP
         try {
-            val decoder = decoderFor(project, state, asset = values[0])
+            val decoder = decoders.decoderFor(project, asset)
             decoder.decode(timeUs = values[2])
             canvas.draw(
                 decoder.texture, decoder.matrix,
@@ -71,28 +68,11 @@ class FrameRenderer(private val context: Context) : Closeable {
         }
     }
 
-    private fun decoderFor(project: SavedProject, state: ProjectState, asset: Long): VideoDecoder {
-        val index = project.index(asset)
-            ?: throw VideoException(VideoException.UNREADABLE, "Asset $asset has no index")
-        decoder?.let { if (decoding === index) return it }
-        closeDecoder()
-        val uri = state.assets.first { it.id == asset }.uri.toUri()
-        return VideoDecoder(context, uri, index, eventHandler).also {
-            decoder = it
-            decoding = index
-        }
-    }
-
     /** Frees the phone's decoder. The next frame opens one again. */
-    fun closeDecoder() {
-        decoder?.close()
-        decoder = null
-        decoding = null
-    }
+    fun closeDecoder() = decoders.release()
 
     override fun close() {
-        closeDecoder()
+        decoders.close()
         canvas.close()
-        events.quit()
     }
 }

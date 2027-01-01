@@ -6,14 +6,19 @@ import android.content.Intent
 import android.net.Uri
 import android.view.Surface
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.core.net.toUri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import io.github.gnsic.salep.core.Canvas
+import io.github.gnsic.salep.core.Clip
 import io.github.gnsic.salep.core.Command
+import io.github.gnsic.salep.core.Grip
+import io.github.gnsic.salep.core.Landing
 import io.github.gnsic.salep.core.NativeCore
 import io.github.gnsic.salep.core.Project
 import io.github.gnsic.salep.core.ProjectEntry
@@ -21,7 +26,9 @@ import io.github.gnsic.salep.core.ProjectState
 import io.github.gnsic.salep.core.ProjectStore
 import io.github.gnsic.salep.core.SalepCoreException
 import io.github.gnsic.salep.core.SavedProject
+import io.github.gnsic.salep.core.Thumbnail
 import io.github.gnsic.salep.core.Timebase
+import io.github.gnsic.salep.media.Filmstrip
 import io.github.gnsic.salep.media.Preview
 import io.github.gnsic.salep.media.Shown
 import io.github.gnsic.salep.media.VideoDecoder
@@ -53,6 +60,9 @@ sealed interface Screen {
     ) : Screen
 }
 
+/** A [clip] that a finger holds by its [grip], and where it would be if it let go now. */
+data class Drag(val clip: Clip, val grip: Grip, val landing: Landing, val isDropped: Boolean = false)
+
 /**
  * What is on screen, and everything a screen can ask for.
  *
@@ -67,6 +77,7 @@ class AppModel(app: Application, private val savedState: SavedStateHandle) : And
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var project: SavedProject? = null
     private var preview: Preview? = null
+    private var filmstrip: Filmstrip? = null
     private var importJob: Job? = null
 
     // Reading the codec list is slow, so this is only used on the background thread.
@@ -93,6 +104,18 @@ class AppModel(app: Application, private val savedState: SavedStateHandle) : And
 
     /** What the preview found at [frame]. */
     var shown by mutableStateOf(Shown.GAP)
+        private set
+
+    /** The clip that the clip tools work on. */
+    var selected: Long? by mutableStateOf(null)
+        private set
+
+    /** What a finger is doing to a clip, until the edit that it ends with is saved. */
+    var drag: Drag? by mutableStateOf(null)
+        private set
+
+    /** Goes up with every new thumbnail. Read it before [thumbnail] to draw again when one is ready. */
+    var newThumbnails by mutableIntStateOf(0)
         private set
 
     /** From 0 to 1 while a video is being read, and null otherwise. */
@@ -156,10 +179,99 @@ class AppModel(app: Application, private val savedState: SavedStateHandle) : And
 
     fun setFills(clip: Long, fills: Boolean) = edit { it.apply(Command.setPlacement(clip, fills)) }
 
+    /** Cuts the clip at the playhead in two. */
+    fun split() {
+        val at = frame
+        val clip = editor?.clipAt(at) ?: return
+        edit { it.apply(Command.split(clip.id, at)) }
+    }
+
+    /** Removes the selected clip. With [closeGap], later clips move up to take its place. */
+    fun deleteSelected(closeGap: Boolean) {
+        val clip = selected ?: return
+        edit { it.apply(Command.delete(clip, closeGap)) }
+    }
+
+    /** Adds another clip of a video that is already in the project. */
+    fun insert(asset: Long, onDone: () -> Unit) {
+        val at = frame
+        attempt {
+            addClip { it.insert(asset, at) }
+            onDone()
+        }
+    }
+
+    fun select(clip: Long?) {
+        selected = clip
+    }
+
+    /** Starts to move or trim [clip]. Nothing changes until [drop]. */
+    fun startDrag(clip: Clip, grip: Grip) {
+        if (drag != null) return
+        selected = clip.id
+        drag = Drag(clip, grip, Landing(if (grip == Grip.END) clip.end else clip.start, clip))
+    }
+
+    /** Shows the clip as it would be if the finger let go at [to]. Rust decides where that is. */
+    fun dragTo(to: Long, threshold: Long) {
+        val dragging = drag?.takeIf { !it.isDropped } ?: return
+        val landing = try {
+            project?.drag(dragging.clip, dragging.grip, to, frame, threshold) ?: return
+        } catch (_: SalepCoreException) {
+            // An undo that was still running has taken the clip away.
+            return cancelDrag()
+        }
+        if (landing.to != dragging.landing.to) drag = dragging.copy(landing = landing)
+    }
+
+    /** Makes the edit that the finger has been showing, as one undo step, and goes to [playhead]. */
+    fun drop(playhead: Long, onDone: () -> Unit) {
+        val dropped = drag?.copy(isDropped = true) ?: return
+        drag = dropped
+        attempt {
+            try {
+                editNow { it.apply(Command.drop(dropped.clip.id, dropped.grip, dropped.landing.to)) }
+                seek(playhead)
+            } finally {
+                drag = null
+                onDone()
+            }
+        }
+    }
+
+    /** Forgets a drag that Android took away, for example because a call came in. */
+    fun cancelDrag() {
+        if (drag?.isDropped == false) drag = null
+    }
+
+    /** Where the playhead lands near [to]: on a cut, if one is within [threshold] frames. */
+    fun snap(to: Long, threshold: Long): Long = project?.snap(to, threshold) ?: to
+
+    /** The thumbnails of [clip] between two frames, each for at least [atLeast] frames. */
+    fun thumbnails(clip: Clip, from: Long, to: Long, atLeast: Long): List<Thumbnail> = try {
+        project?.filmstrip(clip, from, to, atLeast).orEmpty()
+    } catch (_: SalepCoreException) {
+        // An edit has just removed the video. The new state arrives in a moment.
+        emptyList()
+    }
+
+    /** Makes [wanted], the most urgent first, and nothing else any more. */
+    fun wantThumbnails(wanted: List<Thumbnail>, height: Int) {
+        val editing = project ?: return
+        filmstrip?.want(editing, editor?.assets.orEmpty(), wanted, height)
+    }
+
+    fun thumbnail(thumbnail: Thumbnail, height: Int): ImageBitmap? =
+        filmstrip?.picture(thumbnail.asset, thumbnail.sourceFrame, height)
+
+    fun rulerStep(atLeast: Long): Long = project?.rulerStep(atLeast) ?: atLeast
+
+    fun timecodeAt(frame: Long): String = project?.timecode(frame).orEmpty()
+
     /** Shows another frame. Values outside the project go to its first or last frame. */
     fun seek(to: Long) {
         val editing = project ?: return
-        val state = (screen as? Screen.Editor)?.project ?: return
+        val state = editor ?: return
         frame = to.coerceIn(0, maxOf(state.length - 1, 0))
         timecode = editing.timecode(frame)
         preview?.show(editing, state, frame)
@@ -173,7 +285,10 @@ class AppModel(app: Application, private val savedState: SavedStateHandle) : And
         preview?.detach()
     }
 
-    /** Adds a video at the end. It stays where it is; the project only remembers its address. */
+    /**
+     * Adds a video in the gap at the playhead, or at the end. It stays where it is; the project only
+     * remembers its address.
+     */
     fun import(uri: Uri) {
         if (importJob?.isActive == true) return
         importProgress = 0f
@@ -190,7 +305,8 @@ class AppModel(app: Application, private val savedState: SavedStateHandle) : And
                         info to colors
                     }
                 }
-                editNow { it.import(info.toJson(), info.index) }
+                val at = frame
+                addClip { it.import(info.toJson(), info.index, at) }
                 hasWrongColors = !showsRightColors
             } finally {
                 importProgress = null
@@ -266,13 +382,17 @@ class AppModel(app: Application, private val savedState: SavedStateHandle) : And
         project = opened
         savedState[OPEN_PROJECT] = opened.number
         preview = Preview(getApplication()) { found -> scope.launch(Dispatchers.Main) { shown = found } }
+        filmstrip = Filmstrip(getApplication()) { scope.launch(Dispatchers.Main) { newThumbnails++ } }
         frame = 0
+        selected = null
+        drag = null
         showEditor(withContext(disk) { editorFor(opened) })
         restoreIndexes(opened)
     }
 
     private fun showEditor(editor: Screen.Editor) {
         screen = editor
+        if (editor.project.clips.none { it.id == selected }) selected = null
         // An edit can change the picture, or how long the project is.
         seek(frame)
     }
@@ -280,6 +400,8 @@ class AppModel(app: Application, private val savedState: SavedStateHandle) : And
     private fun closePreview() {
         preview?.close()
         preview = null
+        filmstrip?.close()
+        filmstrip = null
     }
 
     /** Reads videos again whose index is lost or damaged. Until then the preview says so. */
@@ -316,7 +438,18 @@ class AppModel(app: Application, private val savedState: SavedStateHandle) : And
         if (!VideoEncoders.canEncode(canvas)) throw CannotEncode()
     }
 
+    private val editor: ProjectState? get() = (screen as? Screen.Editor)?.project
+
+    /** Makes an edit that adds one clip, and goes to its first frame. */
+    private suspend fun addClip(change: (SavedProject) -> Unit) {
+        val before = editor?.clips.orEmpty().mapTo(HashSet()) { it.id }
+        editNow(change)
+        editor?.clips?.firstOrNull { it.id !in before }?.let { seek(it.start) }
+    }
+
+    /** Ignored while a finger holds a clip, because the edit could take the clip away. */
     private fun edit(onDone: () -> Unit = {}, change: (SavedProject) -> Unit) {
+        if (drag != null) return
         attempt {
             editNow(change)
             onDone()

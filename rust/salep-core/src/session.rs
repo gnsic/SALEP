@@ -11,8 +11,8 @@ use crate::error::Error;
 use crate::model::{
     Asset, AssetId, Canvas, ClipId, NewAsset, Project, Rotation, Track, TrackId, TrackKind,
 };
-use crate::resolve::{self, AudioSegment, VideoFrame};
-use crate::snap;
+use crate::resolve::{self, AudioSegment, Thumbnail, VideoFrame};
+use crate::snap::{self, Grip, Span};
 use crate::time::{Frame, Timebase};
 
 const SCHEMA_VERSION: u32 = 1;
@@ -56,6 +56,9 @@ struct Media {
     asset: AssetId,
     length: Frame,
     has_index: bool,
+    /// The size of the upright picture.
+    width: u32,
+    height: u32,
 }
 
 /// An open project.
@@ -145,10 +148,13 @@ impl Session {
     /// The project and everything else the app needs to draw the editor, as JSON.
     pub fn state_json(&self) -> Result<Vec<u8>, Error> {
         let media = |asset: &Arc<Asset>| {
+            let (width, height) = asset.upright();
             Ok(Media {
                 asset: asset.id,
                 length: asset.check(self.timebase)?,
                 has_index: self.indexes.contains_key(&asset.id),
+                width,
+                height,
             })
         };
         Ok(serde_json::to_vec(&State {
@@ -204,13 +210,13 @@ impl Session {
     /// Imports media. `timestamps` are the video timestamps exactly as the file has them,
     /// in any order.
     ///
-    /// With `append_to`, a clip of the whole video also goes after the last clip on that
-    /// track. Both are one undo step.
+    /// With `place`, a clip of it also goes where [`Session::place`] says for that track and
+    /// frame. Both are one undo step.
     pub fn add_asset(
         &mut self,
         new: NewAsset,
         timestamps: Vec<i64>,
-        append_to: Option<TrackId>,
+        place: Option<(TrackId, Frame)>,
     ) -> Result<AssetId, Error> {
         let (origin_us, table) = normalise(timestamps)?;
         let id = AssetId(self.next_id);
@@ -229,17 +235,21 @@ impl Session {
         if table.last().is_some_and(|last| *last >= asset.duration_us) {
             return Err(Error::InvalidAsset("a frame starts after its end"));
         }
-        let length = asset.check(self.timebase)?;
         let (mut project, mut next_id) = (self.current.clone(), self.next_id + 1);
-        project.assets.push(Arc::new(asset));
-        if let Some(track) = append_to {
-            let start = project.track(track)?.end();
+        let asset = Arc::new(asset);
+        project.assets.push(asset.clone());
+        if let Some((track, frame)) = place {
+            let Span {
+                start,
+                length,
+                source_in,
+            } = snap::place(project.track(track)?, &asset, self.timebase, frame)?;
             let command = Command::InsertClip {
                 track,
                 asset: id,
                 start,
                 length,
-                source_in: 0,
+                source_in,
             };
             command.run(&mut project, &mut next_id)?;
         }
@@ -322,6 +332,56 @@ impl Session {
         exclude: Option<ClipId>,
     ) -> Result<Frame, Error> {
         snap::snap(&self.current, frame, length, playhead, threshold, exclude)
+    }
+
+    /// Where a clip would be if the finger that drags it let go at `frame`, and the frame to put
+    /// in the matching command. That command never fails.
+    ///
+    /// It snaps like [`Session::snap`]. Places that are taken, or past the end of the media,
+    /// become the nearest one that is possible.
+    pub fn drag(
+        &self,
+        clip: ClipId,
+        grip: Grip,
+        frame: Frame,
+        playhead: Option<Frame>,
+        threshold: Frame,
+    ) -> Result<(Frame, Span), Error> {
+        snap::drag(
+            &self.current,
+            self.timebase,
+            clip,
+            grip,
+            frame,
+            playhead,
+            threshold,
+        )
+    }
+
+    /// Where a new clip of an asset goes. In a gap it starts at `frame` and stops at the next
+    /// clip. Otherwise it goes after the last clip.
+    pub fn place(&self, track: TrackId, asset: AssetId, frame: Frame) -> Result<Span, Error> {
+        let track = self.current.track(track)?;
+        snap::place(track, self.current.asset(asset)?, self.timebase, frame)
+    }
+
+    /// Replaces `out` with the pictures in the filmstrip of a clip, for the frames from `from`
+    /// up to but not including `to`. There are none while the asset has no timestamp table.
+    ///
+    /// Each one stands for the smallest power of two of frames that is at least `at_least`. The
+    /// clip does not have to exist, so this also works for one that is being dragged.
+    pub fn filmstrip(
+        &self,
+        asset: AssetId,
+        clip: Span,
+        from: Frame,
+        to: Frame,
+        at_least: Frame,
+        out: &mut Vec<Thumbnail>,
+    ) -> Result<(), Error> {
+        let table = self.indexes.get(&asset).map(Vec::as_slice);
+        let asset = self.current.asset(asset)?;
+        resolve::filmstrip(asset, table, self.timebase, clip, from, to, at_least, out)
     }
 
     /// What a track shows at a frame. This does not allocate.
