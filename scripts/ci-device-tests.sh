@@ -11,20 +11,30 @@ failed=0
 P=io.github.gnsic.salep; R=$P.test/androidx.test.runner.AndroidJUnitRunner
 adb shell nproc
 settle() { for _ in $(seq 20); do [ "$(adb shell cat /proc/loadavg | cut -d. -f1)" -lt 4 ] && break; sleep 6; done; }
-round() { # busy loops, test
-  echo "ROUND with $1 busy loops: $2"
+adb root || true; sleep 5; adb wait-for-device; adb shell 'id -u; pidof media.swcodec'
+slow='while :; do for t in $(ls /proc/$(pidof media.swcodec)/task); do renice -n 19 -p $t; done; sleep 0.3; done'
+round() { # busy loops, whether the decoder is slowed down, seconds, tests, other arguments
+  echo "ROUND with $1 busy loops, slow decoder: $2, $4 ${5:-}"
   adb logcat -c
   local hogs=()
-  for _ in $(seq "$1"); do adb shell "timeout 260 sh -c 'while :; do :; done'" > /dev/null 2>&1 & hogs+=($!); done
+  for _ in $(seq "$1"); do adb shell "timeout $(($3 + 10)) sh -c 'while :; do :; done'" > /dev/null 2>&1 & hogs+=($!); done
+  if [ "$2" = yes ]; then adb shell "timeout $(($3 + 10)) sh -c '$slow'" > /dev/null 2>&1 & hogs+=($!); fi
   sleep 2
-  timeout 250 adb shell am instrument -w -e class "$P.media.ProbeTest#$2" $R > round.txt || echo "cut off"
-  grep -E '^(OK|FAILURES|Tests run|Time)|shortMsg|AssertionError|Exception' round.txt | sort -u | cut -c1-500 || true
+  # shellcheck disable=SC2086
+  timeout "$3" adb shell am instrument -w ${5:-} -e class "$4" $R > round.txt || echo "cut off"
+  grep -E '^(OK|FAILURES|Tests run|Time|[0-9]+\) )|shortMsg|AssertionError|Exception' round.txt | cut -c1-600 || true
   adb shell 'pkill -f "while :"' || true
   for hog in "${hogs[@]}"; do kill "$hog" 2> /dev/null || true; done
-  adb logcat -d -s SalepTest:I | grep -o 'SalepTest: .*' || true
+  adb logcat -d -s SalepTest:I | grep -o 'SalepTest: .*' | grep -vE 'no decoder|sound starts' || true
 }
+exact=$P.media.PreviewTest,$P.media.ExactFrameTest
 settle
-for hogs in 0 4 8 16; do round $hogs ends; done
+round 0 yes 250 $P.media.ProbeTest#ends
+round 4 yes 250 $P.media.ProbeTest#ends
+round 8 no 330 $exact "-e old yes"
+round 8 no 330 $exact
+round 8 no 330 $exact "-e old yes"
+round 8 no 330 $exact
 adb logcat -d -b crash -t 60 || true
 exit 1
 # A failure is remembered, so that one run shows everything that is wrong.
