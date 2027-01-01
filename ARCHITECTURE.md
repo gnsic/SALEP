@@ -2,7 +2,7 @@
 
 SALEP is a precise, offline Android video editor. Rust owns every editing decision. Kotlin owns the screen and the media hardware.
 
-**Status:** milestone M5 (playback with sound). Export is M6.
+**Status:** milestone M6 (export). The signed release is M7.
 
 | Fixed decision | Value |
 |---|---|
@@ -337,7 +337,13 @@ All JSON crosses as UTF-8 bytes, because JNI strings store emoji differently.
 - **Editing during playback:** playback goes on with the new clips. Up to half a second of the old sound is still heard; after a split it is the same sound. Scrolling, dragging, stepping and seeking pause it, because a finger and the sound cannot both say where the playhead is.
 - **No garbage:** SALEP's own code makes no object for a frame. Android's `MediaCodec` makes a few small ones for each buffer, which an app cannot prevent. Android 17 also makes one for every task that is posted to a thread, and the preview posts one per frame.
 - **Good manners:** playback pauses when the app is left, a call comes in, another app plays, or headphones are pulled out. None of this needs a permission.
-- **Export:** H.264 and AAC in MP4, written straight to the file you choose. **Export never drops a frame**; it waits for each one. Some encoders accept only landscape sizes, such as 1920×1088 at most. For a portrait canvas, export then encodes the picture on its side and marks the file as rotated with `MediaMuxer.setOrientationHint`, so it plays upright. M6 tests this on Android 10, whose emulator has such an encoder.
+- **Export:** H.264 and AAC in MP4, written straight to the file you choose. It uses the same renderer classes as the preview, but with a new `SoundRenderer`, because a used one would add other noise. **Export never drops a frame**; it waits for each one, and checks that the encoder gives back every picture with the time that Rust gave it. If a frame can't be shown, the export stops and the playhead goes there. It opens every video before it starts, so a missing one is not noticed only at the end.
+- **Portrait:** some encoders accept only landscape sizes, such as 1920×1088 at most. Export then encodes the picture on its side and marks the file as rotated with `MediaMuxer.setOrientationHint`, so it plays upright. The encoder of the Android 10 emulator is one of these, so CI tests both ways.
+- **Sound delay:** AAC encoders put silence in front of the sound: 2,048 samples (43 ms) for Android's own, and other encoders may differ. So each export first sends a few clicks through the phone's encoder and measures how late they are. A file could say how much to skip, but Android's muxer can't write that and Android 10 ignores it. Instead, a little more silence makes the delay a whole number of AAC blocks, and export leaves those blocks out. Sound is then right to the sample in every player. The price: the first 21 ms fade in, because a decoder needs the block before it.
+- **Colours:** files use BT.709. Before Android 13, Android's own encoder always used BT.601 and ignored what it was asked for, so its files are labelled BT.601. `ExportTest` compares the stored pixels with that label, without OpenGL: the emulators' OpenGL takes every video for BT.601, which can hide a wrong label.
+- **File times:** a file counts time in units, and Android's choice of 90,000 per second doesn't fit every frame rate. Its muxer then evens out the frame lengths, which adds up: after an hour at 59.94 fps the picture would be 0.7 seconds early. Export therefore chooses units that make every frame a whole number of them, such as 1,001 of 60,000. Times in the file are then right to 1 µs at any length.
+- **Whole files only:** Android 10 doesn't notice when the phone is too full to write. After every export, the app therefore checks that the file has everything that it says it has. A cancelled or failed export is removed. If the app is closed during one, its next start removes the rest. An older file can be replaced, unless it is a video of the project.
+- **While exporting:** the screen stays on, nothing can be edited, and the window says not to leave the app. Only its button cancels; a touch beside it does nothing.
 
 ## 7. Privacy and size
 
@@ -354,7 +360,8 @@ All JSON crosses as UTF-8 bytes, because JNI strings store emoji differently.
 | Bridge, Android | The same test file, on Android | CI emulator |
 | Autosave | `ProjectStoreTest` stops a save halfway, makes one fail, and opens damaged files | CI emulator |
 | Minified release build | The `smoke` build type is the release build compiled for `x86_64`. `smoke-test.py` uses it like a person: it creates, edits, undoes, renames and deletes a project, and kills the app right after an edit, an undo, a rename and a delete to check that nothing is lost. It also makes Rust refuse a size, because shrinking can break JNI names and exceptions, and measures every touch target. | CI emulator |
-| Decode and export accuracy | `ExactFrameTest` reads the number that every frame of a test clip shows, in order, backwards and in random jumps. It also jumps around the end of each clip. CI gives Android's decoders the lowest priority, so that a picture shown too early is caught. `PreviewTest` reads it from a window while the canvas and the window change. The smoke test reads it from the screen after importing with the system's file picker. | CI emulator |
+| Decode accuracy | `ExactFrameTest` reads the number that every frame of a test clip shows, in order, backwards and in random jumps. It also jumps around the end of each clip. CI gives Android's decoders the lowest priority, so that a picture shown too early is caught. `PreviewTest` reads it from a window while the canvas and the window change. The smoke test reads it from the screen after importing with the system's file picker. | CI emulator |
+| Export accuracy | `ExportTest` exports projects with cuts, gaps and several frame rates, imports the files again, and reads the number of every frame. It also checks ten minutes of frame times, portrait pictures, colours, and that clicks are at the same sample as in the preview. Files of cancelled and failed exports, and replaced ones, are checked too. The smoke test exports with the system's file picker, cancels, kills the app halfway, and imports a finished file. | CI emulator |
 | Filmstrip | `FilmstripTest` reads the number in every thumbnail, and checks their order, the cache, and that nothing is made that has left the screen. | CI emulator |
 | Timeline | `TimelineTest` puts one or two real fingers on the real screen. It reads the result from the project file, checks that each drag is one undo step, and reads frame numbers from the filmstrip at single-frame zoom. The smoke test makes the same edits in the minified build. | CI emulator |
 | Sound | `ResamplerTest` and `PcmTest` check pitch, timing, noise and every sample format on the desktop. `SoundTest` decodes the test clips, whose tones differ at every moment: it checks where they are to one sample, that splits change no bit, that gaps are silent, and that starting anywhere gives the same sound. | Local and CI emulator |
@@ -415,9 +422,10 @@ Every milestone must also pass `cargo test`, a real APK build, `verify-apk.sh` a
 | Indexing long 4K files with `MediaExtractor` may be slow | Ten minutes of 4K took 2 to 9 seconds on CI emulators, with the file in memory. Measure on a real phone before v0.1.0. If it is too slow there, read the MP4 tables directly in Rust. |
 | HDR clips may show wrong colours | Section 6. The app never says colours are right when the decoder did not promise it. |
 | H.264 files made only of open groups are slow to scrub, because decoding starts at the beginning | Accepted, because the frames are right. Check with recordings from real phones. |
-| AAC encoders add a short delay that could shift exported audio | Measure with a click track in M6 and compensate. |
-| Android's muxer takes microseconds, so some file timestamps are rounded | Accepted. The error is under 1 µs before the muxer's own rounding, and never accumulates. |
+| AAC encoders add a short delay that could shift exported audio | Solved in M6: measured with clicks on the phone before every export, and left out (section 6). |
+| Android 10 can't write files over 4 GB | The export stops and says so. Newer versions have no such limit. |
+| Android's muxer takes microseconds and evens out frame lengths | Export chooses units that fit the frame rate (section 6). The error stays at 1 µs and never adds up. |
 | Some phones report badly when a sample is heard, most of all with Bluetooth | Playback uses `AudioTrack.getTimestamp`, which includes the delay. Without it, the picture is early by that delay. Check on a real phone before v0.1.0. |
 | At a cut, the next picture can be late, because its decoder starts at an earlier keyframe | Accepted in preview: the sound goes on and the picture catches up. Export waits for every frame. |
-| Leaving the app may stop a v0.1.0 export | Keep the screen on and show a warning. Background export is planned for v0.2. |
+| Leaving the app may stop a v0.1.0 export | The screen stays on and the window warns about it. Background export is planned for v0.2. |
 | Decoders vary between phone models | Compare decoded timestamps with the index, and report a mismatch instead of showing a wrong frame. |

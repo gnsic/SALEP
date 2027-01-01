@@ -29,6 +29,9 @@ import io.github.gnsic.salep.core.SavedProject
 import io.github.gnsic.salep.core.Thumbnail
 import io.github.gnsic.salep.core.Timebase
 import io.github.gnsic.salep.media.AudioFocus
+import io.github.gnsic.salep.media.ExportException
+import io.github.gnsic.salep.media.ExportFile
+import io.github.gnsic.salep.media.Exporter
 import io.github.gnsic.salep.media.Filmstrip
 import io.github.gnsic.salep.media.Playback
 import io.github.gnsic.salep.media.Preview
@@ -65,6 +68,15 @@ sealed interface Screen {
 /** A [clip] that a finger holds by its [grip], and where it would be if it let go now. */
 data class Drag(val clip: Clip, val grip: Grip, val landing: Landing, val isDropped: Boolean = false)
 
+/** What the last export is doing. */
+sealed interface Export {
+    /** [done] of [length] frames are in the file. */
+    data class Running(val done: Long, val length: Long) : Export
+
+    /** The file [name] is ready. Without [hasAllSound], a part of it is silent. */
+    data class Finished(val name: String, val hasAllSound: Boolean) : Export
+}
+
 /**
  * What is on screen, and everything a screen can ask for.
  *
@@ -86,6 +98,7 @@ class AppModel(app: Application, private val savedState: SavedStateHandle) : And
     /** What is playing now. */
     private var run: Playback.Run? by mutableStateOf(null)
     private var importJob: Job? = null
+    private var exportJob: Job? = null
 
     // Reading the codec list is slow, so this is only used on the background thread.
     private val presets by lazy { canvasPresets(VideoEncoders::canEncode) }
@@ -139,11 +152,16 @@ class AppModel(app: Application, private val savedState: SavedStateHandle) : And
     var hasWrongColors by mutableStateOf(false)
         private set
 
+    var export: Export? by mutableStateOf(null)
+        private set
+
     init {
         exclusive {
+            val wasExporting = withContext(disk) { ExportFile.cleanUp(app) }
             // After Android stopped the app in the background, go back to the same project.
             val number = savedState.get<Int>(OPEN_PROJECT)
             if (number == null) showProjects() else openNow(number)
+            if (wasExporting) problem = EXPORT_STOPPED
         }
     }
 
@@ -383,6 +401,41 @@ class AppModel(app: Application, private val savedState: SavedStateHandle) : And
         hasWrongColors = false
     }
 
+    /** Writes the project to a new video file. Nothing can be edited until it is done. */
+    fun export(uri: Uri) {
+        val editing = project ?: return
+        val state = editor?.takeIf { it.length > 0 } ?: return
+        if (export != null) return
+        pause()
+        export = Export.Running(0, state.length)
+        // Some phones have only one decoder for large videos.
+        preview?.freeDecoder()
+        exportJob = attempt {
+            var finished: Export? = null
+            try {
+                finished = withContext(Dispatchers.IO) {
+                    ExportFile(getApplication(), uri).use { file ->
+                        val hasAllSound = Exporter(getApplication(), editing, state).run(file) { done ->
+                            ensureActive()
+                            scope.launch { if (export is Export.Running) export = Export.Running(done, state.length) }
+                        }
+                        Export.Finished(file.name, hasAllSound)
+                    }
+                }
+            } finally {
+                export = finished
+            }
+        }
+    }
+
+    fun cancelExport() {
+        exportJob?.cancel()
+    }
+
+    fun closeExport() {
+        if (export is Export.Finished) export = null
+    }
+
     /** Without this, Android forgets the permission when the app closes. */
     private fun keepAccess(uri: Uri) {
         try {
@@ -417,6 +470,7 @@ class AppModel(app: Application, private val savedState: SavedStateHandle) : And
 
     override fun onCleared() {
         importJob?.cancel()
+        exportJob?.cancel()
         closePreview()
         val leaving = project ?: return
         project = null
@@ -520,9 +574,9 @@ class AppModel(app: Application, private val savedState: SavedStateHandle) : And
         editor?.clips?.firstOrNull { it.id !in before }?.let { seek(it.start) }
     }
 
-    /** Ignored while a finger holds a clip, because the edit could take the clip away. */
+    /** Ignored while a finger holds a clip, because the edit could take the clip away, and during an export. */
     private fun edit(onDone: () -> Unit = {}, change: (SavedProject) -> Unit) {
-        if (drag != null) return
+        if (drag != null || export != null) return
         attempt {
             editNow(change)
             onDone()
@@ -564,6 +618,10 @@ class AppModel(app: Application, private val savedState: SavedStateHandle) : And
                 problem = error.code
             } catch (error: VideoException) {
                 problem = error.code
+            } catch (error: ExportException) {
+                // The preview shows what is wrong there.
+                error.frame?.let(::seek)
+                problem = error.code
             } catch (_: CannotEncode) {
                 problem = CANNOT_ENCODE
             } catch (_: IOException) {
@@ -577,6 +635,9 @@ class AppModel(app: Application, private val savedState: SavedStateHandle) : And
     companion object {
         const val CANNOT_ENCODE = "cannotEncode"
         const val STORAGE = "storage"
+
+        /** Android or the user closed the app before an export was done. */
+        const val EXPORT_STOPPED = "exportStopped"
 
         /** Another app, or a call, does not let this one play sound. */
         const val NO_SOUND = "noSound"

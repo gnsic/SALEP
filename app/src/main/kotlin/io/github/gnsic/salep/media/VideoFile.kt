@@ -95,7 +95,7 @@ class VideoFile private constructor(
             index = FrameIndex(all, keyTimes.toArray().apply { sort() }),
             isHdr = isHdr,
             uri = uri,
-            name = displayName(),
+            name = displayName(context, uri),
             durationUs = if (claimedUs > spanUs) claimedUs else spanUs + lastFrameUs,
             audioOriginUs = audioOrigin(firstUs = times[0]),
             width = format.getInteger(MediaFormat.KEY_WIDTH),
@@ -125,14 +125,6 @@ class VideoFile private constructor(
         } finally {
             release()
         }
-    }
-
-    private fun displayName(): String {
-        val columns = arrayOf(OpenableColumns.DISPLAY_NAME)
-        val shown = context.contentResolver.query(uri, columns, null, null, null)?.use {
-            if (it.moveToFirst()) it.getString(0) else null
-        }
-        return shown ?: uri.lastPathSegment ?: uri.toString()
     }
 
     companion object {
@@ -181,6 +173,15 @@ class VideoFile private constructor(
 
         internal val MediaFormat.mime: String get() = getString(MediaFormat.KEY_MIME).orEmpty()
     }
+}
+
+/** The name that the app that keeps the file shows for it. */
+internal fun displayName(context: Context, uri: Uri): String {
+    val columns = arrayOf(OpenableColumns.DISPLAY_NAME)
+    val shown = context.contentResolver.query(uri, columns, null, null, null)?.use {
+        if (it.moveToFirst()) it.getString(0) else null
+    }
+    return shown ?: uri.lastPathSegment ?: uri.toString()
 }
 
 /** Grows like a list, without an object for every number. A long video has 200,000 frames. */

@@ -28,6 +28,21 @@ data class Mp4Start(val videoUs: Long, val audioUs: Long?) {
                 null
             }
 
+        /**
+         * Whether everything that the file says it has is really in it. Android 10 does not notice
+         * when a phone is too full to write a part of a video.
+         */
+        fun isComplete(file: FileChannel): Boolean {
+            var hasTables = false
+            var at = 0L
+            while (at < file.size()) {
+                val box = boxAt(file, at) ?: return false
+                if (box.type == code("moov")) hasTables = true
+                at = box.end
+            }
+            return hasTables
+        }
+
         private fun read(movie: ByteBuffer): Mp4Start? {
             val boxes = boxes(movie)
             val scale = boxes.find("mvhd")?.let(::timescale) ?: return null
@@ -67,26 +82,37 @@ data class Mp4Start(val videoUs: Long, val audioUs: Long?) {
             return Math.floorDiv(wait * 1_000_000, movieScale) + Math.floorDiv((shown - from) * 1_000_000, scale)
         }
 
+        /** Where a box of the file has its contents. */
+        private class Place(val type: Int, val start: Long, val end: Long)
+
+        /** Returns null if there is no whole box. */
+        private fun boxAt(file: FileChannel, at: Long): Place? {
+            val rest = file.size() - at
+            if (rest < HEADER_BYTES) return null
+            val header = file.bytes(at, minOf(2 * HEADER_BYTES, rest).toInt())
+            val short = header.getInt().toLong() and 0xFFFF_FFFFL
+            val type = header.getInt()
+            if (short == 1L && rest < 2 * HEADER_BYTES) return null
+            val start = if (short == 1L) 2 * HEADER_BYTES else HEADER_BYTES
+            val length = when (short) {
+                0L -> rest
+                1L -> header.getLong()
+                else -> short
+            }
+            return if (length in start..rest) Place(type, at + start, at + length) else null
+        }
+
         /** The contents of the `moov` box, which describes all tracks. */
         private fun tables(file: FileChannel): ByteBuffer? {
             var at = 0L
-            while (at + HEADER_BYTES <= file.size()) {
-                val header = file.bytes(at, minOf(2 * HEADER_BYTES, file.size() - at).toInt())
-                val short = header.getInt().toLong() and 0xFFFF_FFFFL
-                val type = header.getInt()
-                val start = if (short == 1L) 2 * HEADER_BYTES else HEADER_BYTES
-                val length = when (short) {
-                    0L -> file.size() - at
-                    1L -> header.getLong()
-                    else -> short
+            while (true) {
+                val box = boxAt(file, at) ?: return null
+                if (box.type == code("moov")) {
+                    val length = box.end - box.start
+                    return if (length > LARGEST_TABLES) null else file.bytes(box.start, length.toInt())
                 }
-                if (length < start || length > file.size() - at) return null
-                if (type == code("moov")) {
-                    return if (length > LARGEST_TABLES) null else file.bytes(at + start, (length - start).toInt())
-                }
-                at += length
+                at = box.end
             }
-            return null
         }
 
         private fun FileChannel.bytes(at: Long, count: Int): ByteBuffer {

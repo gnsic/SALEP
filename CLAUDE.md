@@ -2,7 +2,7 @@
 
 Precise, offline Android video editor. Rust decides, Kotlin draws and decodes. Read `ARCHITECTURE.md` before changing the data model, the bridge or anything to do with time.
 
-**Status:** milestone M5, playback with sound. Export is M6.
+**Status:** milestone M6, export. The signed release is M7.
 
 ## Commands
 
@@ -80,6 +80,7 @@ The app version is written once, in the root `Cargo.toml`. Gradle reads it from 
 - No allocation per frame during playback. Use index loops and reused arrays there; `PlaybackTest` counts objects.
 - During playback, the sound is the clock. Never make it wait for the picture, and never work out the time from anything else.
 - Preview and export use the same renderers: `FrameRenderer` with `CanvasRenderer`, and `SoundRenderer`.
+- An export is exact or it stops. Never leave out a frame, guess the encoder's delay, or keep an unfinished file.
 - Only bits that were decoded in one go can be compared. After a seek, AAC decoders invent other noise.
 - Never seek with a time that is not in `FrameIndex.keyTimes`, and never start H.264 at an open keyframe. `ARCHITECTURE.md` section 6 says why.
 - Never show a frame whose time differs from the one Rust asked for. Say that it can't be shown.

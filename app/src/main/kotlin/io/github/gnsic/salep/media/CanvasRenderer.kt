@@ -13,10 +13,24 @@ import java.io.Closeable
  * same. Use it on one thread that has an [Egl] context.
  */
 class CanvasRenderer : Closeable {
-    private val program = link(VERTEX, FRAGMENT)
-    private val rect = GLES30.glGetUniformLocation(program, "rect")
-    private val turn = GLES30.glGetUniformLocation(program, "turn")
-    private val crop = GLES30.glGetUniformLocation(program, "crop")
+    /** Draws one texture of the kind that [fragment] reads. */
+    private class Program(fragment: String) {
+        val id = link(VERTEX, fragment)
+        private val rect = GLES30.glGetUniformLocation(id, "rect")
+        private val turn = GLES30.glGetUniformLocation(id, "turn")
+        private val crop = GLES30.glGetUniformLocation(id, "crop")
+
+        fun draw(x: Float, y: Float, width: Float, height: Float, turnBy: FloatArray, cropBy: FloatArray) {
+            GLES30.glUseProgram(id)
+            GLES30.glUniform4f(rect, x, y, width, height)
+            GLES30.glUniformMatrix3fv(turn, 1, false, turnBy, 0)
+            GLES30.glUniformMatrix4fv(crop, 1, false, cropBy, 0)
+            GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
+        }
+    }
+
+    private val video = Program(VIDEO_FRAGMENT)
+    private val finished = lazy { Program(FINISHED_FRAGMENT) }
     private val names = IntArray(1)
     private var texture = 0
     private var canvas = Canvas(0, 0)
@@ -43,15 +57,11 @@ class CanvasRenderer : Closeable {
      * from the `SurfaceTexture` and holds the decoder's crop and vertical flip.
      */
     fun draw(picture: Int, matrix: FloatArray, x: Long, y: Long, width: Long, height: Long, rotation: Int) {
-        GLES30.glUseProgram(program)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, picture)
         val across = canvas.width * UNITS
         val down = canvas.height * UNITS
-        GLES30.glUniform4f(rect, x / across, y / down, width / across, height / down)
-        GLES30.glUniformMatrix3fv(turn, 1, false, turnFor(rotation), 0)
-        GLES30.glUniformMatrix4fv(crop, 1, false, matrix, 0)
-        GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
+        video.draw(x / across, y / down, width / across, height / down, turnFor(rotation), matrix)
         check()
     }
 
@@ -66,12 +76,26 @@ class CanvasRenderer : Closeable {
         check()
     }
 
+    /**
+     * Copies the finished picture to the current window after a quarter turn anticlockwise. The
+     * window has to be as wide as the canvas is high, and as high as the canvas is wide.
+     */
+    fun copyToWindowTurned() {
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+        GLES30.glViewport(0, 0, canvas.height, canvas.width)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texture)
+        finished.value.draw(0f, 0f, 1f, 1f, TURN_270, WHOLE)
+        check()
+    }
+
     override fun close() {
         names[0] = framebuffer
         GLES30.glDeleteFramebuffers(1, names, 0)
         names[0] = texture
         GLES30.glDeleteTextures(1, names, 0)
-        GLES30.glDeleteProgram(program)
+        GLES30.glDeleteProgram(video.id)
+        if (finished.isInitialized()) GLES30.glDeleteProgram(finished.value.id)
     }
 
     private fun resize(canvas: Canvas) {
@@ -80,6 +104,9 @@ class CanvasRenderer : Closeable {
         GLES30.glGenTextures(1, names, 0)
         texture = names[0]
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texture)
+        // The default looks for smaller copies of the picture, and without them some drivers draw black.
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_NEAREST)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_NEAREST)
         GLES30.glTexStorage2D(GLES30.GL_TEXTURE_2D, 1, GLES30.GL_RGBA8, canvas.width, canvas.height)
         GLES30.glFramebufferTexture2D(
             GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0, GLES30.GL_TEXTURE_2D, texture, 0,
@@ -115,13 +142,23 @@ class CanvasRenderer : Closeable {
                 at = (crop * vec4(stored.x, 1.0 - stored.y, 0.0, 1.0)).xy;
             }"""
 
-        const val FRAGMENT = """#version 300 es
+        const val VIDEO_FRAGMENT = """#version 300 es
             #extension GL_OES_EGL_image_external_essl3 : require
             precision highp float;
             uniform samplerExternalOES picture;
             in vec2 at;
             out vec4 color;
             void main() { color = vec4(texture(picture, at).rgb, 1.0); }"""
+
+        const val FINISHED_FRAGMENT = """#version 300 es
+            precision highp float;
+            uniform sampler2D picture;
+            in vec2 at;
+            out vec4 color;
+            void main() { color = texture(picture, at); }"""
+
+        /** No crop. */
+        val WHOLE = floatArrayOf(1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f)
 
         // Each line is one column: what x adds, what y adds, and where (0, 0) goes.
         val TURN_0 = floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f)

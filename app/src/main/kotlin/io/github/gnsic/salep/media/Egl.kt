@@ -10,8 +10,11 @@ import android.opengl.EGLSurface
 import android.view.Surface
 import java.io.Closeable
 
-/** An OpenGL ES 3.0 context. It belongs to the thread that creates it. */
-class Egl : Closeable {
+/**
+ * An OpenGL ES 3.0 context. It belongs to the thread that creates it. Only if it is
+ * [forEncoder], its windows can be those of a video encoder.
+ */
+class Egl(forEncoder: Boolean = false) : Closeable {
     private val display: EGLDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
     private val config: EGLConfig
     private val context: EGLContext
@@ -26,6 +29,7 @@ class Egl : Closeable {
             EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_ALPHA_SIZE, 8,
             EGL14.EGL_RENDERABLE_TYPE, EGLExt.EGL_OPENGL_ES3_BIT_KHR,
             EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT or EGL14.EGL_PBUFFER_BIT,
+            if (forEncoder) EGLExt.EGL_RECORDABLE_ANDROID else EGL14.EGL_NONE, EGL14.EGL_TRUE,
             EGL14.EGL_NONE,
         )
         val configs = arrayOfNulls<EGLConfig>(1)
@@ -54,8 +58,13 @@ class Egl : Closeable {
         return EGL14.eglMakeCurrent(display, surface, surface, context)
     }
 
-    /** Shows what was drawn. It is not an error if the window is already gone. */
-    fun show(window: EGLSurface) = EGL14.eglSwapBuffers(display, window)
+    /** Shows what was drawn. It returns false if the window is already gone. */
+    fun show(window: EGLSurface): Boolean = EGL14.eglSwapBuffers(display, window)
+
+    /** Says when the picture that [show] is about to hand to an encoder belongs. */
+    fun setTime(window: EGLSurface, timeUs: Long) {
+        check(EGLExt.eglPresentationTimeANDROID(display, window, timeUs * 1_000), "eglPresentationTimeANDROID")
+    }
 
     fun destroy(window: EGLSurface) = EGL14.eglDestroySurface(display, window)
 

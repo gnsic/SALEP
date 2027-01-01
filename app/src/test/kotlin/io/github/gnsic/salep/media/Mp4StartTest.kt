@@ -6,7 +6,9 @@ import java.nio.channels.FileChannel
 import java.nio.file.StandardOpenOption
 import kotlin.random.Random
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -52,5 +54,22 @@ class Mp4StartTest {
             file.writeBytes(if (it % 3 == 0) bad.copyOf(random.nextInt(bad.size)) else bad)
             read(file)
         }
+    }
+
+    @Test
+    fun noticesWhenAPartOfTheFileIsMissing() {
+        fun isComplete(bytes: ByteArray): Boolean {
+            val file = folder.newFile().apply { writeBytes(bytes) }
+            return FileChannel.open(file.toPath(), StandardOpenOption.READ).use(Mp4Start::isComplete)
+        }
+        val good = clip("audio-late").readBytes()
+        assertTrue(isComplete(good))
+        assertFalse(isComplete(ByteArray(0)))
+        val tables = (0 until good.size).first { at -> String(good, at, 4, Charsets.US_ASCII) == "moov" } - 4
+        for (size in listOf(4, 20, tables / 2, tables, good.size / 2, good.size - 1)) assertFalse("$size", isComplete(good.copyOf(size)))
+        // Android writes the tables in front of the picture, so they can be there without it.
+        val turned = good.copyOfRange(tables, good.size) + good.copyOf(tables)
+        assertTrue(isComplete(turned))
+        assertFalse(isComplete(turned.copyOf(turned.size - 1)))
     }
 }

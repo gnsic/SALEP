@@ -218,21 +218,21 @@ class SoundReader(context: Context, uri: Uri) : Closeable {
 
     private fun fail(message: String): Nothing = throw VideoException(VideoException.DECODING, message)
 
-    private companion object {
-        const val NONE = -1
-        const val UNKNOWN = Long.MIN_VALUE
-        const val WAIT_US = 5_000L
-        const val TIMEOUT_NS = 5_000_000_000L
+    internal companion object {
+        private const val NONE = -1
+        private const val UNKNOWN = Long.MIN_VALUE
+        private const val WAIT_US = 5_000L
+        private const val TIMEOUT_NS = 5_000_000_000L
 
         /** Enough for every kind of sound that Android plays. Opus needs the most, 80 ms. */
-        const val LEAD_IN_US = 200_000L
+        private const val LEAD_IN_US = 200_000L
 
         /** Times may be wrong by up to 1/20 second. Cameras note them when the sound arrives. */
-        const val LARGEST_JITTER = 20
+        private const val LARGEST_JITTER = 20
 
         /** Android 10 knows these too, but has no names for them. */
-        const val ENCODER_DELAY = "encoder-delay"
-        const val ENCODER_PADDING = "encoder-padding"
+        private const val ENCODER_DELAY = "encoder-delay"
+        private const val ENCODER_PADDING = "encoder-padding"
 
         fun startDecoder(format: MediaFormat): MediaCodec {
             val name = MediaCodecList(MediaCodecList.REGULAR_CODECS).findDecoderForFormat(format)
