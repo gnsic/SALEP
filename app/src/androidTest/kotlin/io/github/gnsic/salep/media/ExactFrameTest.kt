@@ -34,7 +34,6 @@ class ExactFrameTest {
 
     @Before
     fun start() {
-        VideoDecoder.waitForNext = androidx.test.platform.app.InstrumentationRegistry.getArguments().getString("old") == null // TEMPORARY
         root.deleteRecursively()
         egl = Egl()
         renderer = FrameRenderer(Fixtures.context)
