@@ -30,7 +30,9 @@ class ProbeTest {
         val events = HandlerThread("e").apply { start() }
         val egl = Egl(); val r = CanvasRenderer()
         var told = 0
-        for (round in 1..2) for ((clip, fps) in listOf("bframes" to 60, "vfr" to 60, "vfr" to 30, "bframes" to 30)) {
+        val end = System.nanoTime() + 150_000_000_000
+        var checked = 0; var allWrong = 0
+        for (round in 1..9) for ((clip, fps) in listOf("bframes" to 60, "vfr" to 60, "vfr" to 30, "bframes" to 30)) {
             val uri = Fixtures.uri(clip)
             val info = VideoFile.open(Fixtures.context, uri).use { it.read() }
             val times = info.index.times.sorted()
@@ -39,56 +41,92 @@ class ProbeTest {
             var wrong = 0; var wrongRepeats = 0
             VideoDecoder(Fixtures.context, uri, info.index, Handler(events.looper)).use { d ->
                 for ((at, i) in order.withIndex()) {
+                    if (System.nanoTime() > end) break
+                    checked++
                     d.decode(times[i])
                     val n = number(r, d)
                     if (n == i) continue
-                    wrong++
+                    wrong++; allWrong++
                     val repeat = at > 0 && order[at - 1] == i
                     if (repeat) wrongRepeats++
-                    val again = number(r, d); Thread.sleep(50); val later = number(r, d)
-                    if (told++ < 6) {
+                    val started = System.nanoTime(); val again = number(r, d); var later = again
+                    while (later != i && System.nanoTime() - started < 500_000_000) { Thread.sleep(1); later = number(r, d) }
+                    Log.i("SalepTest", "LATE $clip@$fps wanted $i saw $n again $again then $later after ${(System.nanoTime() - started) / 1_000_000} ms")
+                    if (told++ < 2) {
                         Log.i("SalepTest", "WRONG $clip@$fps step $at of ${order.size} (in order: ${at < project.size}) wanted $i (${times[i]}) saw $n, again $again, later $later, repeat $repeat, steps ${order.subList(maxOf(0, at - 5), at + 1)}")
                         VideoDecoder.trace.toList().takeLast(60).chunked(12).forEach { Log.i("SalepTest", "   $it") }
                     }
                 }
             }
-            Log.i("SalepTest", "$clip@$fps round $round: $wrong wrong of ${order.size}, $wrongRepeats of them repeats")
+            if (wrong > 0) Log.i("SalepTest", "$clip@$fps round $round: $wrong wrong, $wrongRepeats of them repeats")
         }
+        Log.i("SalepTest", "video: $allWrong wrong of $checked")
         r.close(); egl.close(); events.quit()
     }
 
-    /** No video at all: Android's own software canvas makes the pictures. */
+    /** No video at all: this process writes numbered pictures, on the reading thread or on another one. */
     @Test
-    fun plainCanvas() {
+    fun handOver() {
+        for (other in listOf(true, false)) for (yuv in listOf(true, false)) handOver(other, yuv)
+    }
+
+    private fun handOver(otherThread: Boolean, yuv: Boolean) {
         val events = HandlerThread("e").apply { start() }
+        val writer = java.util.concurrent.Executors.newSingleThreadExecutor()
         val egl = Egl(); val r = CanvasRenderer()
         val name = IntArray(1); GLES30.glGenTextures(1, name, 0)
         val st = android.graphics.SurfaceTexture(name[0]); st.setDefaultBufferSize(320, 180)
         val arrived = java.util.concurrent.Semaphore(0)
         st.setOnFrameAvailableListener({ arrived.release() }, Handler(events.looper))
         val surface = android.view.Surface(st)
+        val images = if (yuv) android.media.ImageWriter.newInstance(surface, 3, android.graphics.ImageFormat.YUV_420_888) else null
         val paint = android.graphics.Paint(); val matrix = FloatArray(16)
-        var wrong = 0; val notes = ArrayList<String>(); val total = 3000
-        for (i in 0 until total) {
-            val n = i % 250
-            val c = surface.lockCanvas(null)
-            c.drawColor(android.graphics.Color.GRAY)
-            for (col in 0..7) for (row in listOf(1, 3)) {
-                val on = ((n shr (7 - col)) and 1 == 1) == (row == 1)
-                paint.color = if (on) android.graphics.Color.WHITE else android.graphics.Color.BLACK
-                c.drawRect(col * 40f, row * 36f, col * 40f + 40, row * 36f + 36, paint)
+        fun on(n: Int, col: Int, row: Int) = ((n shr (7 - col)) and 1 == 1) == (row == 1)
+        fun write(n: Int, time: Long) {
+            if (images == null) {
+                val c = surface.lockCanvas(null)
+                c.drawColor(android.graphics.Color.GRAY)
+                for (col in 0..7) for (row in listOf(1, 3)) {
+                    paint.color = if (on(n, col, row)) android.graphics.Color.WHITE else android.graphics.Color.BLACK
+                    c.drawRect(col * 40f, row * 36f, col * 40f + 40, row * 36f + 36, paint)
+                }
+                surface.unlockCanvasAndPost(c)
+                return
             }
-            surface.unlockCanvasAndPost(c)
-            arrived.acquire(); st.updateTexImage(); st.getTransformMatrix(matrix)
+            val image = images.dequeueInputImage()
+            for ((p, plane) in image.planes.withIndex()) {
+                val b = plane.buffer
+                if (p > 0) { for (at in 0 until b.capacity()) b.put(at, 128.toByte()); continue }
+                val line = ByteArray(320)
+                for (y in 0 until 180) {
+                    val row = y / 36
+                    for (x in 0 until 320) line[x] = (if (row != 1 && row != 3) 128 else if (on(n, x / 40, row)) 235 else 16).toByte()
+                    b.position(y * plane.rowStride); b.put(line)
+                }
+            }
+            image.timestamp = time
+            images.queueInputImage(image)
+        }
+        var wrong = 0; var wrongTime = 0; var total = 0; val notes = ArrayList<String>()
+        val end = System.nanoTime() + 40_000_000_000
+        while (System.nanoTime() < end) {
+            val n = total++ % 250
+            val time = total * 1_000_000L
+            if (otherThread) writer.execute { write(n, time) } else write(n, time)
+            if (!arrived.tryAcquire(20, java.util.concurrent.TimeUnit.SECONDS)) { notes += "$n never arrived"; break }
+            st.updateTexImage(); st.getTransformMatrix(matrix)
+            if (yuv && st.timestamp != time) wrongTime++
             val seen = number(r, name[0], matrix)
             if (seen == n) continue
             wrong++
+            val started = System.nanoTime()
             GLES30.glFinish(); val afterFinish = number(r, name[0], matrix)
-            val started = System.nanoTime(); var later = afterFinish
+            var later = afterFinish
             while (later != n && System.nanoTime() - started < 500_000_000) { Thread.sleep(1); later = number(r, name[0], matrix) }
             notes += "$n saw $seen, after glFinish $afterFinish, then $later in ${(System.nanoTime() - started) / 1_000_000} ms"
         }
-        Log.i("SalepTest", "plain canvas: $wrong wrong of $total ${notes.take(8)}")
-        surface.release(); st.release(); r.close(); egl.close(); events.quit()
+        Log.i("SalepTest", "hand-over, ${if (otherThread) "other" else "same"} thread, ${if (yuv) "YUV" else "RGB"}: $wrong wrong of $total, $wrongTime wrong times ${notes.take(8)}")
+        writer.shutdown(); writer.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS)
+        images?.close(); surface.release(); st.release(); r.close(); egl.close(); events.quit()
     }
 }
