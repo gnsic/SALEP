@@ -141,12 +141,14 @@ pub extern "system" fn Java_io_github_gnsic_salep_core_NativeCore_assetAdd<'loca
     project: jlong,
     meta_json: JByteArray<'local>,
     timestamps_us: JLongArray<'local>,
+    append_to: jlong,
 ) -> jlong {
     call(&mut env, |env| {
         let meta = NewAsset::from_json(&env.convert_byte_array(&meta_json)?)?;
         let timestamps = longs(env, &timestamps_us)?;
+        let append_to = optional(append_to).map(|track| TrackId(id(track)));
         let asset = registry::with(project, |open| {
-            Ok(open.session.add_asset(meta, timestamps)?)
+            Ok(open.session.add_asset(meta, timestamps, append_to)?)
         })?;
         from_id(asset.0)
     })

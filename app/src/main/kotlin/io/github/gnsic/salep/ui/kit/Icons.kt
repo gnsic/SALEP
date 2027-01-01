@@ -25,6 +25,20 @@ object Icons {
             horizontalLineToRelative(0.01f)
         }
     }
+    val PreviousFrame = icon("PreviousFrame", mirrored = true) {
+        moveTo(6f, 5f)
+        verticalLineTo(19f)
+        moveTo(18f, 5f)
+        lineTo(10f, 12f)
+        lineTo(18f, 19f)
+    }
+    val NextFrame = icon("NextFrame", mirrored = true) {
+        moveTo(18f, 5f)
+        verticalLineTo(19f)
+        moveTo(6f, 5f)
+        lineTo(14f, 12f)
+        lineTo(6f, 19f)
+    }
     val Undo = icon("Undo") {
         moveTo(9f, 5f)
         lineTo(4f, 10f)

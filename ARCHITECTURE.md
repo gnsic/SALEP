@@ -2,7 +2,7 @@
 
 SALEP is a precise, offline Android video editor. Rust owns every editing decision. Kotlin owns the screen and the media hardware.
 
-**Status:** milestone M2 (bridge, project list and autosave). Importing video is M3.
+**Status:** milestone M3 (import and exact preview). The timeline is M4.
 
 | Fixed decision | Value |
 |---|---|
@@ -190,7 +190,8 @@ Preview, filmstrip and export all use this path. M3 tests it with clips tagged 0
 `name` is what the project list shows: 1 to 100 characters on one line, without spaces around it.
 
 **Asset fields**
-- `originUs` and `audioOriginUs` are the first video and first audio timestamps exactly as the file stores them. Rust works out `originUs` and `frameCount` from the timestamp table. `audioOriginUs` is `null` when there is no audio. See section 2.5.
+- `originUs` is the first video timestamp as `MediaExtractor` gives it. Rust works out `originUs` and `frameCount` from the timestamp table.
+- `audioOriginUs` is when the first stored audio sample plays, on the same clock, or `null` when there is no audio. MP4 files keep this distance in edit lists, which Android 10 ignores, so `Mp4Start` reads them directly. The first stored sample includes the encoder's own lead-in, 1,024 samples for most AAC. M5 must count from there. See section 2.5.
 - `width` and `height` are the stored size, before `rotation`. See section 3.1.
 - `durationUs` is the length of the video track.
 
@@ -206,7 +207,7 @@ The model supports several tracks. v0.1.0 creates one.
 
 | Command | Effect |
 |---|---|
-| `addAsset` | Registers imported media (sent through `assetAdd`, because it carries the timestamp table) |
+| `addAsset` | Registers imported media, and can put all of it at the end of a track in the same step (sent through `assetAdd`, because it carries the timestamp table) |
 | `insertClip` | Places part of an asset at a frame |
 | `moveClip` | Changes `start` |
 | `trimStart`, `trimEnd` | Moves one edge to a frame; the picture under the other frames does not shift |
@@ -248,11 +249,12 @@ Snap targets are frame 0, the playhead and every clip edge except those of the c
 
 ```
 files/projects/<n>/project.json      the project
-files/projects/<n>/index/<asset>.pts timestamps as read from the media, so it can be rebuilt
+files/projects/<n>/index/<asset>.pts timestamps and keyframes as read from the media, so it can be rebuilt
 ```
 
 - Every committed edit autosaves. Rust produces the bytes and Kotlin writes them with Android's `AtomicFile`, so a crash leaves either the old or the new version.
 - **An edit is saved before it is shown.** Edits, undo and redo run on one background thread: change the project in Rust, write the file, then update the screen. If you can see an edit, it survives the app being killed. M4 measures what this costs while dragging.
+- New `.pts` files are written before `project.json`, so a saved project never lacks one. If one is damaged or lost, the app reads the video again when the project opens.
 - If a save fails, for example because the phone is full, the edit stays in memory, the editor says it isn't saved and offers to save again. Leaving asks first.
 - Deleting renames the folder to `<n>.deleted` first, so an interrupted delete is finished the next time the list is read.
 - A project that is damaged or was made by a newer version stays in the list with the reason, and its file is not touched.
@@ -271,7 +273,7 @@ One Kotlin object, `io.github.gnsic.salep.core.NativeCore`, declares every `exte
 | `projectOpen(json)` | Project handle |
 | `projectSerialize(handle)` | Project file bytes |
 | `projectClose(handle)` | Nothing |
-| `assetAdd(handle, metaJson, timestampsUs)` | New asset ID; the table is kept until the project closes. Timestamps are passed exactly as the file has them, in any order; Rust sorts and shifts them. |
+| `assetAdd(handle, metaJson, timestampsUs, appendTo)` | New asset ID; the table is kept until the project closes. If `appendTo` is a track, a clip of the whole video also goes at its end, as one undo step. Timestamps are passed exactly as the file has them, in any order; Rust sorts and shifts them. |
 | `assetAttachIndex(handle, assetId, timestampsUs)` | Nothing; used once per asset after opening, never after undo or redo |
 | `apply(handle, commandJson)` | New state |
 | `undo(handle)`, `redo(handle)` | New state |
@@ -298,8 +300,11 @@ All JSON crosses as UTF-8 bytes, because JNI strings store emoji differently.
 
 ## 6. Media pipeline (Kotlin)
 
-- **Import:** the system file picker with persisted read access, so no storage permission is needed. `MediaExtractor` builds the timestamp table in the background, with progress and cancel.
-- **Exact frame:** seek to the keyframe at or before the target, then decode forward until the timestamp matches. Sequential playback keeps decoding without seeking.
+- **Import:** the system file picker with persisted read access, so no storage permission is needed. `MediaExtractor` builds the timestamp table in the background, with progress and cancel. The app keeps only the video's address, so it refuses a video that another app won't let it keep reading.
+- **Exact frame:** seek to a keyframe, then decode forward until the timestamp matches. Going forward keeps decoding without seeking, unless that skips a keyframe. If the timestamp never comes, the preview says so instead of showing another frame.
+- **Finished pictures:** a picture is shown only once the decoder has put out the next one or has ended. Android's own decoders (`c2.android.avc.decoder` and `c2.android.hevc.decoder`) announce some pictures before they have finished writing them: reordered ones in HEVC, and the last ones of a file in both. Until they finish, the screen shows an older frame with the right timestamp, so checking the time is not enough. They finish a picture before they start the next one, so this needs no guessed delay.
+- **Which keyframe:** the index lists every keyframe, because Android's own search can return one *after* the target. A keyframe is *open* when frames shown before it are stored after it. HEVC decoders can start there. For H.264, Android's own decoder then loses and damages later frames, so decoding starts at the last keyframe that is not open.
+- **HDR:** on Android 12 and later the decoder is asked to convert HDR to normal colours, and says whether it will. If not, the app warns after the import. If the phone has no decoder at all, the import is refused.
 - **Render:** `MediaCodec` decodes to a `SurfaceTexture`, and OpenGL ES 3.0 draws it onto a canvas-sized framebuffer. Preview and export share this renderer, so they match.
 - **Filmstrip:** thumbnails are cached in memory by asset, source frame and height. The spacing between them is the smallest power of two of frames that fits a thumbnail, down to one per frame at full zoom. Visible thumbnails decode first, and requests that scroll off screen are cancelled.
 - **Audio:** each source is decoded and resampled to 48 kHz stereo by a small built-in resampler. Sample positions count from the start of the audio track, so seeking to a sample gives the same position as playing up to it.
@@ -321,11 +326,14 @@ All JSON crosses as UTF-8 bytes, because JNI strings store emoji differently.
 | Bridge, Android | The same test file, on Android | CI emulator |
 | Autosave | `ProjectStoreTest` stops a save halfway, makes one fail, and opens damaged files | CI emulator |
 | Minified release build | The `smoke` build type is the release build compiled for `x86_64`. `smoke-test.py` uses it like a person: it creates, edits, undoes, renames and deletes a project, and kills the app right after an edit, an undo, a rename and a delete to check that nothing is lost. It also makes Rust refuse a size, because shrinking can break JNI names and exceptions, and measures every touch target. | CI emulator |
-| Decode and export accuracy | Test clips with a machine-readable frame number in every frame | CI emulator |
+| Decode and export accuracy | `ExactFrameTest` reads the number that every frame of a test clip shows, in order, backwards and in random jumps. It also jumps around the end of each clip. CI gives Android's decoders the lowest priority, so that a picture shown too early is caught. `PreviewTest` reads it from a window while the canvas and the window change. The smoke test reads it from the screen after importing with the system's file picker. | CI emulator |
+| Import | `VideoFileTest` compares times, sizes and the sound's start with FFmpeg's. `IndexSpeedTest` prints how long reading takes. | CI emulator |
 | APK contents | `scripts/verify-apk.sh` | Local and CI |
 | Real hardware | Manual check on an arm64 phone before each release | You |
 
-Test clips cover constant and variable frame rates, B-frames, all four rotations, and audio that starts before and after the video. Tests read the number from decoded frames, and again from re-decoded exports, so an off-by-one frame fails the build.
+Test clips cover constant and variable frame rates, B-frames, open groups in H.264 and HEVC, all four rotations, HDR, and audio that starts before and after the video. `make-fixtures.sh` made them with FFmpeg; they are committed, take under 300 KB, and nothing else uses FFmpeg. Tests read the number from decoded frames, and again from re-decoded exports, so an off-by-one frame fails the build.
+
+**What emulators cannot show:** the emulator draws the bytes of 10-bit pictures as if they were colours, and none of its decoders converts HDR. So CI checks 10-bit clips only for exact times, and reads frame numbers from an 8-bit HDR clip. Whether 10-bit HDR looks right is part of the check on a real phone.
 
 `verify-apk.sh` checks that `lib/<abi>/libsalep_jni.so` exists for exactly the expected ABIs, is built for the right CPU, exports a symbol for every Kotlin `external`, supports 16 KB memory pages, and that the APK requests no permissions.
 
@@ -372,8 +380,9 @@ Every milestone must also pass `cargo test`, a real APK build, `verify-apk.sh` a
 
 | Risk | Plan |
 |---|---|
-| Indexing long 4K files with `MediaExtractor` may be slow | Measure in M3. If it is too slow, read the MP4 tables directly in Rust. |
-| HDR clips may show wrong colours | Ask the decoder to tone-map on Android 12+. Otherwise warn at import. |
+| Indexing long 4K files with `MediaExtractor` may be slow | Ten minutes of 4K took 2 to 9 seconds on CI emulators, with the file in memory. Measure on a real phone before v0.1.0. If it is too slow there, read the MP4 tables directly in Rust. |
+| HDR clips may show wrong colours | Section 6. The app never says colours are right when the decoder did not promise it. |
+| H.264 files made only of open groups are slow to scrub, because decoding starts at the beginning | Accepted, because the frames are right. Check with recordings from real phones. |
 | AAC encoders add a short delay that could shift exported audio | Measure with a click track in M6 and compensate. |
 | Android's muxer takes microseconds, so some file timestamps are rounded | Accepted. The error is under 1 µs before the muxer's own rounding, and never accumulates. |
 | Leaving the app may stop a v0.1.0 export | Keep the screen on and show a warning. Background export is planned for v0.2. |

@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 """Uses an installed APK like a person would, and kills it to prove that edits survive.
 
+It also imports a test clip with the system's file picker, and reads the number of the frame
+from the pixels on the screen.
+
 Needs one connected device or emulator, and only Python's standard library.
 Usage: scripts/smoke-test.py <apk> [folder for screenshots]
 """
 
 import pathlib
 import re
+import struct
 import subprocess
 import sys
 import time
@@ -17,6 +21,10 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 VERSION = re.search(r'^version = "(.+)"$', (ROOT / "Cargo.toml").read_text(), re.M)[1]
 TIMEOUT = 60
 MIN_TOUCH_DP = 48
+CLIPS = ROOT / "app/src/androidTest/assets/fixtures"
+DOWNLOADS = "/sdcard/Download"
+# Emulators refuse the first one, and every device can play the second.
+HDR = ("hdr-hlg", "hdr-8bit")
 
 
 def adb(*args, check=True):
@@ -66,6 +74,79 @@ def wait(*names, gone=()):
         time.sleep(0.5)
     seen = sorted({n.get(k) for n in nodes() for k in ("text", "content-desc") if n.get(k)})
     raise SystemExit(f"FAIL: {names} never appeared (or {gone} never left). On screen: {seen}")
+
+
+def wait_for_one(*names):
+    """Waits until one of the names is on screen, and returns it."""
+    deadline = time.monotonic() + TIMEOUT
+    while time.monotonic() < deadline:
+        screen = nodes()
+        for name in names:
+            if find(name, screen) is not None:
+                print("ok: shows", name)
+                return name
+        time.sleep(0.5)
+    return wait(*names)
+
+
+def picture_number():
+    """The number in the preview. scripts/make-fixtures.sh explains how it is written."""
+    left, top, right, bottom = bounds(find("Preview", wait("Preview")))
+    pixels = adb("exec-out", "screencap")
+    width, height = struct.unpack("<II", pixels[:8])
+    header = len(pixels) - width * height * 4
+
+    def is_white(column, row):
+        x = int(left + (column + 0.5) * (right - left) / 8)
+        y = int(top + (row + 0.5) * (bottom - top) / 5)
+        return pixels[header + (y * width + x) * 4 + 1] > 120
+
+    bits = [is_white(column, 1) for column in range(8)]
+    if bits == [not is_white(column, 3) for column in range(8)]:
+        return sum(128 >> column for column in range(8) if bits[column])
+    return None
+
+
+def check_picture(number):
+    """The preview follows the rest of the screen, so this may take a moment."""
+    deadline = time.monotonic() + TIMEOUT
+    while time.monotonic() < deadline:
+        seen = picture_number()
+        if seen == number:
+            print(f"ok: the preview shows frame {number}")
+            return
+        time.sleep(0.5)
+    raise SystemExit(f"FAIL: the preview shows frame {seen} instead of {number}")
+
+
+def add_video(name):
+    """Chooses a clip in the system's file picker, which remembers the last folder."""
+    file = f"salep-{name}.mp4"
+    tap("Add video")
+    if wait_for_one(file, "Show roots") != file:
+        tap("Show roots")
+        tap("Downloads")
+    tap(file)
+
+
+def import_result(*messages):
+    """Waits for an import to end. Returns the message it ended with, or None if it just worked."""
+    deadline = time.monotonic() + TIMEOUT
+    worked = False
+    while time.monotonic() < deadline:
+        screen = nodes()
+        for message in messages:
+            if find(message, screen) is not None:
+                print("ok: the import ended with:", message)
+                return message
+        if worked:
+            print("ok: the import worked without a warning")
+            return None
+        # There is something to undo now. A warning may still be on its way, so look once more.
+        undo = find("Undo", screen)
+        worked = undo is not None and undo.get("enabled") == "true"
+        time.sleep(1)
+    raise SystemExit("FAIL: the import never ended")
 
 
 def preset_size(label, screen):
@@ -127,6 +208,11 @@ def main(apk, pictures):
     adb("uninstall", APP, check=False)
     adb("install", apk)
     adb("logcat", "-c", check=False)
+    for clip in ("bframes", *HDR):
+        adb("push", str(CLIPS / f"{clip}.mp4"), f"{DOWNLOADS}/salep-{clip}.mp4")
+        # The picker only lists files that Android has noticed.
+        path = f"file://{DOWNLOADS}/salep-{clip}.mp4"
+        shell(f"am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d {path}", check=False)
 
     start()
     # The version comes from Rust.
@@ -182,6 +268,50 @@ def main(apk, pictures):
 
     start()
     wait(f"{square}, 29.97 fps")
+    tap("Beach trip")
+    add_video("bframes")
+    wait("00:00:00:00", "Fit", gone=["Reading video"])
+    check_touch_targets("the editor with a video")
+    tap("Fill")
+    tap("Undo")
+    tap("Undo")
+    wait("Add video", gone=["Fit"])
+    tap("Redo")
+    wait("Fit")
+    tap(f"Canvas {square}")
+    tap("16:9")
+    tap("Change canvas")
+    wait("Fit", gone=["Change canvas"])
+    check_picture(0)
+    picture("7-video")
+    tap("Next frame")
+    tap("Next frame")
+    wait("00:00:00:02")
+    check_picture(2)
+    # The middle of the slider is somewhere in the clip. The timecode says where.
+    tap("Position")
+    screen = wait("Position", gone=["00:00:00:02"])
+    code = next(t for t in (n.get("text") for n in screen) if re.fullmatch(r"\d\d(:\d\d){3}", t))
+    seconds, frames = (int(part) for part in code.split(":")[2:])
+    check_picture(seconds * 30 + frames)
+    kill()
+
+    start()
+    tap("Beach trip")
+    wait("00:00:00:00")
+    check_picture(0)
+
+    # What happens to HDR depends on the phone, but it is never silent about a problem.
+    refused, warned = "This phone can't play this kind of video.", "Colours may look wrong"
+    for clip in HDR:
+        add_video(clip)
+        ending = import_result(refused, warned)
+        picture(f"8-{clip}")
+        if clip == "hdr-8bit" and ending == refused:
+            raise SystemExit("FAIL: every device can play the 8-bit HDR clip")
+        if ending is not None:
+            tap("Close")
+    tap("Back")
     tap("More actions for Beach trip")
     tap("Rename")
     type_into("Name", "Harbour")
@@ -193,7 +323,7 @@ def main(apk, pictures):
     tap("More actions for Harbour")
     tap("Delete")
     wait("Delete Harbour?")
-    picture("7-delete")
+    picture("9-delete")
     tap("Delete")
     wait("No projects yet")
     kill()
@@ -209,6 +339,8 @@ if __name__ == "__main__":
         main(sys.argv[1], pathlib.Path(sys.argv[2]) if len(sys.argv) == 3 else None)
     except SystemExit as failure:
         if failure.code:
-            log = adb("logcat", "-d", "-t", "300", "AndroidRuntime:E", "DEBUG:F", "*:S", check=False)
+            log = adb("logcat", "-d", "-b", "crash", "-t", "100", check=False)
             print(log.decode(errors="replace"), file=sys.stderr)
+            if len(sys.argv) == 3:
+                (pathlib.Path(sys.argv[2]) / "failure.png").write_bytes(adb("exec-out", "screencap -p", check=False))
         raise

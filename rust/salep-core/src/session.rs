@@ -203,7 +203,15 @@ impl Session {
 
     /// Imports media. `timestamps` are the video timestamps exactly as the file has them,
     /// in any order.
-    pub fn add_asset(&mut self, new: NewAsset, timestamps: Vec<i64>) -> Result<AssetId, Error> {
+    ///
+    /// With `append_to`, a clip of the whole video also goes after the last clip on that
+    /// track. Both are one undo step.
+    pub fn add_asset(
+        &mut self,
+        new: NewAsset,
+        timestamps: Vec<i64>,
+        append_to: Option<TrackId>,
+    ) -> Result<AssetId, Error> {
         let (origin_us, table) = normalise(timestamps)?;
         let id = AssetId(self.next_id);
         let asset = Asset {
@@ -221,9 +229,21 @@ impl Session {
         if table.last().is_some_and(|last| *last >= asset.duration_us) {
             return Err(Error::InvalidAsset("a frame starts after its end"));
         }
-        let mut project = self.current.clone();
+        let length = asset.check(self.timebase)?;
+        let (mut project, mut next_id) = (self.current.clone(), self.next_id + 1);
         project.assets.push(Arc::new(asset));
-        self.commit(project, self.next_id + 1)?;
+        if let Some(track) = append_to {
+            let start = project.track(track)?.end();
+            let command = Command::InsertClip {
+                track,
+                asset: id,
+                start,
+                length,
+                source_in: 0,
+            };
+            command.run(&mut project, &mut next_id)?;
+        }
+        self.commit(project, next_id)?;
         self.indexes.insert(id, table);
         Ok(id)
     }

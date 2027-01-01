@@ -6,6 +6,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.res.stringResource
 import io.github.gnsic.salep.R
 import io.github.gnsic.salep.core.ProjectStore
+import io.github.gnsic.salep.media.VideoException
 import io.github.gnsic.salep.ui.kit.Button
 import io.github.gnsic.salep.ui.kit.Dialog
 import io.github.gnsic.salep.ui.kit.Label
@@ -18,6 +19,12 @@ fun problemText(code: String): String = when (code) {
     "unsupportedSchema" -> stringResource(R.string.problem_newer)
     ProjectStore.UNREADABLE, "invalidJson" -> stringResource(R.string.problem_damaged)
     AppModel.CANNOT_ENCODE -> stringResource(R.string.problem_encoder)
+    AppModel.NOT_KEPT -> stringResource(R.string.problem_not_kept)
+    VideoException.UNREADABLE -> stringResource(R.string.problem_unreadable)
+    VideoException.NO_VIDEO -> stringResource(R.string.problem_no_video)
+    VideoException.UNSUPPORTED -> stringResource(R.string.problem_unsupported)
+    "assetTooShort" -> stringResource(R.string.problem_too_short)
+    "invalidTimestamps", "invalidAsset" -> stringResource(R.string.problem_timing)
     AppModel.STORAGE -> stringResource(R.string.problem_storage)
     else -> stringResource(R.string.problem_other, code)
 }

@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 
 use common::{NTSC_30, import, insert, json, media, new_session, only_track, timestamps};
 use proptest::prelude::*;
-use salep_core::{ClipId, Command, Error, FitMode, Placement, Session, VideoFrame};
+use salep_core::{ClipId, Command, Error, FitMode, Placement, Session, TrackId, VideoFrame};
 
 /// The exact bytes of a project file. If this changes, saved projects change too:
 /// raise `schemaVersion` and add a migration.
@@ -67,7 +67,7 @@ fn golden_session() -> Session {
     let (mut asset, table) = media(NTSC_30, 300);
     asset.audio_origin_us = Some(23_000);
     asset.rotation = 90;
-    let asset = s.add_asset(asset, table).unwrap();
+    let asset = s.add_asset(asset, table, None).unwrap();
     insert(&mut s, asset, 0, 300, 0);
     s
 }
@@ -199,7 +199,7 @@ fn commands_have_a_fixed_json_form() {
         (
             r#"{"type":"insertClip","track":1,"asset":2,"start":3,"length":4,"sourceIn":5}"#,
             Command::InsertClip {
-                track: salep_core::TrackId(1),
+                track: TrackId(1),
                 asset: salep_core::AssetId(2),
                 start: 3,
                 length: 4,
@@ -258,7 +258,7 @@ fn undoing_an_import_keeps_its_id_reserved_and_its_table() {
     s.undo().unwrap();
     let next = s.next_id();
     let (asset, _) = media((25, 1), 50);
-    let b = s.add_asset(asset, timestamps((50, 1), 100)).unwrap();
+    let b = s.add_asset(asset, timestamps((50, 1), 100), None).unwrap();
     assert_ne!(a, b);
     assert_eq!((b.0, s.next_id()), (next, next + 1));
     insert(&mut s, b, 0, 50, 0);
@@ -269,6 +269,64 @@ fn undoing_an_import_keeps_its_id_reserved_and_its_table() {
             ..
         }
     ));
+}
+
+#[test]
+fn an_import_onto_a_track_is_one_undo_step() {
+    let mut s = new_session(NTSC_30);
+    let track = only_track(&s);
+    let empty = json(&s);
+
+    // 100 frames at 50 fps last 2 seconds, which is 60 frames at 29.97 fps.
+    let (video, table) = media((50, 1), 100);
+    let first = s
+        .add_asset(video.clone(), table.clone(), Some(track))
+        .unwrap();
+    assert_eq!(s.revision(), 1);
+    let clips = &s.project().tracks[0].clips;
+    assert_eq!(
+        (clips[0].start, clips[0].length, clips[0].source_in),
+        (0, 60, 0)
+    );
+    assert_eq!((clips[0].asset, clips[0].id.0), (first, first.0 + 1));
+
+    // The next one goes after the last clip, not into an earlier gap.
+    let clip = clips[0].id;
+    s.apply(&Command::MoveClip { clip, start: 100 }).unwrap();
+    let second = s.add_asset(video, table, Some(track)).unwrap();
+    let clips = &s.project().tracks[0].clips;
+    assert_eq!(
+        (clips[1].start, clips[1].length, clips[1].asset),
+        (160, 60, second)
+    );
+
+    for _ in 0..3 {
+        s.undo().unwrap();
+    }
+    assert!(!s.can_undo());
+    assert_eq!(
+        without_next_id(&s),
+        without_next_id(&Session::open(empty.as_bytes()).unwrap())
+    );
+}
+
+#[test]
+fn a_refused_import_changes_nothing() {
+    let mut s = new_session(NTSC_30);
+    let before = json(&s);
+    let (video, table) = media((50, 1), 100);
+    let error = s.add_asset(video, table, Some(TrackId(9))).unwrap_err();
+    assert_eq!(error, Error::UnknownTrack(TrackId(9)));
+
+    // One frame at 60 fps ends before the first sampling point at 23.976 fps.
+    let mut slow = new_session((24_000, 1001));
+    let track = only_track(&slow);
+    let (video, table) = media((60, 1), 1);
+    assert_eq!(
+        slow.add_asset(video, table, Some(track)),
+        Err(Error::AssetTooShort)
+    );
+    assert_eq!((json(&s), slow.can_undo()), (before, false));
 }
 
 #[test]
@@ -426,7 +484,7 @@ fn error_codes_are_stable_and_different() {
         (Error::Overlap(clip), "overlap"),
         (Error::SplitOutsideClip, "splitOutsideClip"),
         (Error::UnknownAsset(asset), "unknownAsset"),
-        (Error::UnknownTrack(salep_core::TrackId(1)), "unknownTrack"),
+        (Error::UnknownTrack(TrackId(1)), "unknownTrack"),
         (Error::UnknownClip(clip), "unknownClip"),
         (Error::IndexMismatch(asset), "indexMismatch"),
         (Error::IndexAlreadyAttached(asset), "indexAlreadyAttached"),
@@ -475,6 +533,7 @@ enum Step {
         frames: i64,
         turn: u16,
         audio: Option<i64>,
+        append: bool,
     },
     Insert {
         pick: usize,
@@ -518,8 +577,8 @@ enum Step {
 fn step() -> impl Strategy<Value = Step> {
     let pick = 0usize..8;
     prop_oneof![
-        1 => (1i64..60, 0u16..4, prop::option::of(-50_000i64..50_000))
-            .prop_map(|(frames, turn, audio)| Step::Import { frames, turn, audio }),
+        1 => (1i64..60, 0u16..4, prop::option::of(-50_000i64..50_000), any::<bool>())
+            .prop_map(|(frames, turn, audio, append)| Step::Import { frames, turn, audio, append }),
         4 => (pick.clone(), -2i64..400, 0i64..30, -1i64..30)
             .prop_map(|(pick, start, length, source_in)| Step::Insert { pick, start, length, source_in }),
         2 => (pick.clone(), -2i64..400).prop_map(|(pick, start)| Step::Move { pick, start }),
@@ -543,11 +602,13 @@ fn steps() -> impl Strategy<Value = Vec<Step>> {
                 frames: 59,
                 turn: 1,
                 audio: Some(-5),
+                append: false,
             },
             Step::Import {
                 frames: 40,
                 turn: 0,
                 audio: None,
+                append: false,
             },
             Step::Insert {
                 pick: 0,
@@ -574,11 +635,13 @@ fn run(s: &mut Session, step: &Step) -> Result<(), Error> {
             frames,
             turn,
             audio,
+            append,
         } => {
             let (mut asset, table) = media((25, 1), frames);
             asset.rotation = turn * 90;
             asset.audio_origin_us = audio;
-            return s.add_asset(asset, table).map(|_| ());
+            let track = append.then(|| only_track(s));
+            return s.add_asset(asset, table, track).map(|_| ());
         }
         Step::Undo => return s.undo(),
         Step::Redo => return s.redo(),

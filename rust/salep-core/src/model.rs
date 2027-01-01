@@ -236,6 +236,11 @@ pub struct Track {
 }
 
 impl Track {
+    /// The first frame after the last clip.
+    pub(crate) fn end(&self) -> Frame {
+        self.clips.last().map_or(0, Clip::end)
+    }
+
     /// The clip that covers `frame`.
     pub(crate) fn clip_at(&self, frame: Frame) -> Option<&Clip> {
         let next = self.clips.partition_point(|c| c.start <= frame);
@@ -293,12 +298,7 @@ impl Project {
 
     /// Frames up to the end of the last clip.
     pub(crate) fn length(&self) -> Frame {
-        self.tracks
-            .iter()
-            .filter_map(|t| t.clips.last())
-            .map(Clip::end)
-            .max()
-            .unwrap_or(0)
+        self.tracks.iter().map(|t| t.end()).max().unwrap_or(0)
     }
 
     /// Checks every rule in section 4.

@@ -258,7 +258,7 @@ fn media_is_checked_on_import() {
     let mut bad = |change: fn(&mut salep_core::NewAsset), table: Vec<i64>| {
         let mut asset = good.clone();
         change(&mut asset);
-        let error = s.add_asset(asset, table).unwrap_err();
+        let error = s.add_asset(asset, table, None).unwrap_err();
         assert_eq!(json(&s), before);
         error
     };
@@ -305,7 +305,7 @@ fn decode_order_and_a_late_start_are_normalised() {
     let (asset, _) = media((25, 1), 4);
     // B-frames: decode order differs from display order, and the video starts at 7 ms.
     let id = s
-        .add_asset(asset, vec![7_000, 127_000, 47_000, 87_000])
+        .add_asset(asset, vec![7_000, 127_000, 47_000, 87_000], None)
         .unwrap();
     assert_eq!(s.project().assets[0].origin_us, 7_000);
     assert_eq!(s.project().assets[0].frame_count, 4);
@@ -328,7 +328,7 @@ fn resolve_video_reports_pictures_and_gaps() {
     let mut s = new_session((25, 1));
     let (mut portrait, table) = media((25, 1), 100);
     portrait.rotation = 90;
-    let asset = s.add_asset(portrait, table).unwrap();
+    let asset = s.add_asset(portrait, table, None).unwrap();
     insert(&mut s, asset, 10, 20, 5);
     s.apply(&Command::SetCanvas {
         width: 1080,
