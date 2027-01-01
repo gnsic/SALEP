@@ -23,6 +23,12 @@ import io.github.gnsic.salep.ui.kit.Theme
 class MainActivity : ComponentActivity() {
     private val model: AppModel by viewModels()
 
+    /** Sound from an app that was left is a surprise. `onStop` can come seconds later than this. */
+    override fun onPause() {
+        super.onPause()
+        model.pause()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val bars = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)

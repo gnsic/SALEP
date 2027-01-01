@@ -2,7 +2,7 @@
 
 Precise, offline Android video editor. Rust decides, Kotlin draws and decodes. Read `ARCHITECTURE.md` before changing the data model, the bridge or anything to do with time.
 
-**Status:** milestone M4, the timeline. Playback with sound is M5.
+**Status:** milestone M5, playback with sound. Export is M6.
 
 ## Commands
 
@@ -77,8 +77,10 @@ The app version is written once, in the root `Cargo.toml`. Gradle reads it from 
 - Build screens from `ui/kit`: `Button`, `IconButton`, `Choice`, `Field`, `Dialog`, `TopBar`, `Label`. No Material. Add to the kit instead of styling a control inside a screen.
 - Everything touchable is at least 48 dp wide and high (`TouchTarget`). `smoke-test.py` checks this.
 - Keep the greys neutral. Use colour only for meaning, because a tint changes how video looks.
-- No allocation per frame during playback.
-- Preview and export use the same renderer: `FrameRenderer` with `CanvasRenderer`.
+- No allocation per frame during playback. Use index loops and reused arrays there; `PlaybackTest` counts objects.
+- During playback, the sound is the clock. Never make it wait for the picture, and never work out the time from anything else.
+- Preview and export use the same renderers: `FrameRenderer` with `CanvasRenderer`, and `SoundRenderer`.
+- Only bits that were decoded in one go can be compared. After a seek, AAC decoders invent other noise.
 - Never seek with a time that is not in `FrameIndex.keyTimes`, and never start H.264 at an open keyframe. `ARCHITECTURE.md` section 6 says why.
 - Never show a frame whose time differs from the one Rust asked for. Say that it can't be shown.
 - Never show a picture before the decoder has put out the next one or has ended. Its time can be right while its pixels are still an older frame's.

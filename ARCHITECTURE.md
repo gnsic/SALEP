@@ -2,7 +2,7 @@
 
 SALEP is a precise, offline Android video editor. Rust owns every editing decision. Kotlin owns the screen and the media hardware.
 
-**Status:** milestone M4 (the timeline). Playback with sound is M5.
+**Status:** milestone M5 (playback with sound). Export is M6.
 
 | Fixed decision | Value |
 |---|---|
@@ -120,7 +120,7 @@ audioLead     = ((audioOriginUs - originUs) * 48_000).div_euclid(1_000_000)
 
 Rust applies this offset inside `resolveAudio`. Kotlin only fetches the sample numbers it is given and never compares audio and video timestamps itself.
 
-**Splits are seamless.** Splitting or trimming a clip changes neither `sourceIn - start` nor `audioLead`, so a split you don't move leaves the audio bit-identical. Calculating each clip's audio start separately would instead cause a one-sample jump at about a third of split points at 29.97 and 59.94 fps.
+**Splits are seamless.** Splitting or trimming a clip changes neither `sourceIn - start` nor `audioLead`, so a split you don't move leaves the audio bit-identical: decoding simply goes on. Calculating each clip's audio start separately would instead cause a one-sample jump at about a third of split points at 29.97 and 59.94 fps.
 
 ## 3. Canvas
 
@@ -192,7 +192,7 @@ Preview, filmstrip and export all use this path. M3 tests it with clips tagged 0
 
 **Asset fields**
 - `originUs` is the first video timestamp as `MediaExtractor` gives it. Rust works out `originUs` and `frameCount` from the timestamp table.
-- `audioOriginUs` is when the first stored audio sample plays, on the same clock, or `null` when there is no audio. MP4 files keep this distance in edit lists, which Android 10 ignores, so `Mp4Start` reads them directly. The first stored sample includes the encoder's own lead-in, 1,024 samples for most AAC. M5 must count from there. See section 2.5.
+- `audioOriginUs` is when the first stored audio sample plays, on the same clock, or `null` when there is no audio. MP4 files keep this distance in edit lists, which Android 10 ignores, so `Mp4Start` reads them directly. The first stored sample includes the encoder's own lead-in, 1,024 samples for most AAC. Playback counts from there. See section 2.5.
 - `width` and `height` are the stored size, before `rotation`. See section 3.1.
 - `durationUs` is the length of the video track.
 
@@ -295,6 +295,8 @@ One Kotlin object, `io.github.gnsic.salep.core.NativeCore`, declares every `exte
 | `rulerStep(handle, atLeast)` | The smallest round distance between ruler marks that is at least `atLeast` frames: a whole fraction of a second, or a usual number of seconds, minutes or hours |
 | `resolveVideo(handle, track, frame, out)` | Status; fills `out` |
 | `resolveAudio(handle, track, startFrame, endFrame, out)` | Segment count; fills `out` if it is large enough for all of them |
+| `sampleAt(handle, frame)` | The first audio sample of a frame (section 2.3) |
+| `frameAtSample(handle, sample)` | The frame to show while that sample is heard: the last one that starts at or before it |
 | `timecode(handle, frame)` | `HH:MM:SS:FF`, non-drop |
 
 All JSON crosses as UTF-8 bytes, because JNI strings store emoji differently.
@@ -328,8 +330,13 @@ All JSON crosses as UTF-8 bytes, because JNI strings store emoji differently.
 - **Where thumbnails are:** they are counted from the start of the media, not of the clip. Moving, trimming or splitting a clip therefore reuses them, and zooming out keeps every other one. Only the first can be in between: it shows the clip's first frame, never one that was trimmed away.
 - **Decoders:** phones have few, so the filmstrip frees its own after two seconds without work.
 - **Timeline:** the playhead stays in the middle and the clips move under it, so zooming always stays on the current frame. `TimelineView` turns pixels into frames and back, and nothing else does. A drag from the side of the screen edits; it is never Android's gesture for going back.
-- **Audio:** each source is decoded and resampled to 48 kHz stereo by a small built-in resampler. Sample positions count from the start of the audio track, so seeking to a sample gives the same position as playing up to it.
-- **Playback:** `AudioTrack` is the clock. Preview may drop frames to keep up with it.
+- **Audio:** `SoundReader` decodes a source with `MediaCodec` and turns it into 48 kHz stereo with a small built-in resampler. `SoundRenderer` asks Rust which samples a frame needs and fills the rest with silence. Playback and export share it.
+- **Sound positions:** they count from the first stored sample, so the decoder is told not to cut off the encoder's lead-in. Each resampled value depends only on its position, never on where reading started. Going on reads on without a seek. After a jump, decoding starts 0.2 seconds early, because a decoder's first samples are not the real ones.
+- **Invented noise:** AAC files can leave out noise above a few kHz, and the decoder makes up its own. Decoding from the start gives the same noise every time; decoding after a jump gives the right samples with other noise. Export therefore has to use a new `SoundRenderer`.
+- **Playback:** `AudioTrack` is the clock. It says which sample is heard, and Rust says which frame that is. `Preview` draws that frame, goes on decoding without seeking, and leaves out frames that come too late. If the sound runs dry, time stands still, so sound and picture never drift apart. `AudioTrack` holds half a second of sound, enough to open the next video while this one is heard.
+- **Editing during playback:** playback goes on with the new clips. Up to half a second of the old sound is still heard; after a split it is the same sound. Scrolling, dragging, stepping and seeking pause it, because a finger and the sound cannot both say where the playhead is.
+- **No garbage:** SALEP's own code makes no object for a frame. Android's `MediaCodec` makes a few small ones for each buffer, which an app cannot prevent. Android 17 also makes one for every task that is posted to a thread, and the preview posts one per frame.
+- **Good manners:** playback pauses when the app is left, a call comes in, another app plays, or headphones are pulled out. None of this needs a permission.
 - **Export:** H.264 and AAC in MP4, written straight to the file you choose. **Export never drops a frame**; it waits for each one. Some encoders accept only landscape sizes, such as 1920×1088 at most. For a portrait canvas, export then encodes the picture on its side and marks the file as rotated with `MediaMuxer.setOrientationHint`, so it plays upright. M6 tests this on Android 10, whose emulator has such an encoder.
 
 ## 7. Privacy and size
@@ -350,13 +357,15 @@ All JSON crosses as UTF-8 bytes, because JNI strings store emoji differently.
 | Decode and export accuracy | `ExactFrameTest` reads the number that every frame of a test clip shows, in order, backwards and in random jumps. It also jumps around the end of each clip. CI gives Android's decoders the lowest priority, so that a picture shown too early is caught. `PreviewTest` reads it from a window while the canvas and the window change. The smoke test reads it from the screen after importing with the system's file picker. | CI emulator |
 | Filmstrip | `FilmstripTest` reads the number in every thumbnail, and checks their order, the cache, and that nothing is made that has left the screen. | CI emulator |
 | Timeline | `TimelineTest` puts one or two real fingers on the real screen. It reads the result from the project file, checks that each drag is one undo step, and reads frame numbers from the filmstrip at single-frame zoom. The smoke test makes the same edits in the minified build. | CI emulator |
+| Sound | `ResamplerTest` and `PcmTest` check pitch, timing, noise and every sample format on the desktop. `SoundTest` decodes the test clips, whose tones differ at every moment: it checks where they are to one sample, that splits change no bit, that gaps are silent, and that starting anywhere gives the same sound. | Local and CI emulator |
+| Playback | `PlaybackTest` reads the number in every picture that reaches a window, and compares it with what is heard then, across cuts and a gap. It also edits, starts and stops as fast as possible while playing, and counts objects. `TimelineTest` plays, splits, scrolls and leaves the app on the real screen. | CI emulator |
 | Import | `VideoFileTest` compares times, sizes and the sound's start with FFmpeg's. `IndexSpeedTest` prints how long reading takes. | CI emulator |
 | APK contents | `scripts/verify-apk.sh` | Local and CI |
 | Real hardware | Manual check on an arm64 phone before each release | You |
 
 Test clips cover constant and variable frame rates, B-frames, open groups in H.264 and HEVC, all four rotations, HDR, and audio that starts before and after the video. `make-fixtures.sh` made them with FFmpeg; they are committed, take under 300 KB, and nothing else uses FFmpeg. Tests read the number from decoded frames, and again from re-decoded exports, so an off-by-one frame fails the build.
 
-**What emulators cannot show:** the emulator draws the bytes of 10-bit pictures as if they were colours, and none of its decoders converts HDR. So CI checks 10-bit clips only for exact times, and reads frame numbers from an 8-bit HDR clip. Whether 10-bit HDR looks right is part of the check on a real phone.
+**What emulators cannot show:** how late sound is on a real loudspeaker or Bluetooth headphones, and whether a phone keeps up with 4K. the emulator draws the bytes of 10-bit pictures as if they were colours, and none of its decoders converts HDR. So CI checks 10-bit clips only for exact times, and reads frame numbers from an 8-bit HDR clip. Whether 10-bit HDR looks right is part of the check on a real phone.
 
 `verify-apk.sh` checks that `lib/<abi>/libsalep_jni.so` exists for exactly the expected ABIs, is built for the right CPU, exports a symbol for every Kotlin `external`, supports 16 KB memory pages, and that the APK requests no permissions.
 
@@ -408,5 +417,7 @@ Every milestone must also pass `cargo test`, a real APK build, `verify-apk.sh` a
 | H.264 files made only of open groups are slow to scrub, because decoding starts at the beginning | Accepted, because the frames are right. Check with recordings from real phones. |
 | AAC encoders add a short delay that could shift exported audio | Measure with a click track in M6 and compensate. |
 | Android's muxer takes microseconds, so some file timestamps are rounded | Accepted. The error is under 1 µs before the muxer's own rounding, and never accumulates. |
+| Some phones report badly when a sample is heard, most of all with Bluetooth | Playback uses `AudioTrack.getTimestamp`, which includes the delay. Without it, the picture is early by that delay. Check on a real phone before v0.1.0. |
+| At a cut, the next picture can be late, because its decoder starts at an earlier keyframe | Accepted in preview: the sound goes on and the picture catches up. Export waits for every frame. |
 | Leaving the app may stop a v0.1.0 export | Keep the screen on and show a warning. Background export is planned for v0.2. |
 | Decoders vary between phone models | Compare decoded timestamps with the index, and report a mismatch instead of showing a wrong frame. |

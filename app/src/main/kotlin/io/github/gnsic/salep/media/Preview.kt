@@ -15,7 +15,8 @@ import java.io.Closeable
  * Shows frames of a project on a [Surface], with all the work on its own thread.
  *
  * If frames are asked for faster than they can be decoded, only the newest one is drawn.
- * [onShown] is called on that thread with what each drawn frame turned out to be.
+ * [onShown] is called on that thread with what each drawn frame turned out to be. During playback it
+ * is only called when that changes.
  */
 class Preview(private val context: Context, private val onShown: (Shown) -> Unit) : Closeable {
     private class Request(val project: SavedProject, val state: ProjectState, val frame: Long)
@@ -35,19 +36,43 @@ class Preview(private val context: Context, private val onShown: (Shown) -> Unit
     private var request: Request? = null
     private val drawRequest = Runnable(::drawNow)
 
+    /** What to follow during playback. Then the frame of [request] does not matter. */
+    @Volatile
+    private var clock: PlaybackClock? = null
+    private val followClock = Runnable(::follow)
+
+    /** What was drawn last during playback. Used only on [thread]. */
+    private var drawn: ProjectState? = null
+    private var drawnFrame = NO_FRAME
+    private var drawnShown: Shown? = null
+
     /** Guards [window], so a surface is never used after Android was told it is free. */
     private val lock = Any()
     private var window: Window? = null
 
+    /** Shows [frame], and stops following the clock. */
     fun show(project: SavedProject, state: ProjectState, frame: Long) {
+        clock = null
         request = Request(project, state, frame)
         handler.removeCallbacks(drawRequest)
         handler.post(drawRequest)
     }
 
+    /**
+     * Shows the frame that [clock] is at, until the next [show]. Frames that come too late are left
+     * out. Call this again with the same clock after an edit.
+     */
+    fun follow(project: SavedProject, state: ProjectState, clock: PlaybackClock) {
+        request = Request(project, state, NO_FRAME)
+        this.clock = clock
+        handler.removeCallbacks(followClock)
+        handler.post(followClock)
+    }
+
     /** Draws on [surface] from now on. Call this again when its size changes. */
     fun attach(surface: Surface, width: Int, height: Int) {
         replaceWindow(Window(surface, width, height))
+        // This is the task that [show] cancels, so a frame is never drawn twice.
         handler.post(drawRequest)
     }
 
@@ -62,6 +87,7 @@ class Preview(private val context: Context, private val onShown: (Shown) -> Unit
 
     override fun close() {
         replaceWindow(null)
+        clock = null
         request = null
         handler.post {
             if (renderer.isInitialized()) renderer.value.close()
@@ -76,13 +102,44 @@ class Preview(private val context: Context, private val onShown: (Shown) -> Unit
     }
 
     private fun drawNow() {
+        drawnFrame = NO_FRAME
         val wanted = request ?: return
-        egl.value.use(null)
-        val shown = try {
-            renderer.value.draw(wanted.project, wanted.state, wanted.frame)
+        // While a clock is followed, [follow] draws.
+        if (wanted.frame != NO_FRAME) draw(wanted, wanted.frame)?.let(onShown)
+    }
+
+    /** Runs once for every frame that is shown, so nothing in here may make an object. */
+    private fun follow() {
+        val clock = clock ?: return
+        val wanted = request ?: return
+        try {
+            val frame = clock.frame()
+            val isNew = frame != drawnFrame || wanted.state !== drawn
+            if (isNew) {
+                val shown = draw(wanted, frame) ?: return
+                // Otherwise pausing in the meantime could be answered with something older.
+                if (shown != drawnShown || drawnFrame == NO_FRAME) onShown(shown)
+                drawn = wanted.state
+                drawnFrame = frame
+                drawnShown = shown
+            }
+            // Until just after the next frame has started. After the last one there is no hurry.
+            val wait = (clock.millisUntil(frame + 1) + 1).coerceIn(if (isNew) 1 else SAME_FRAME_WAIT_MS, LONGEST_WAIT_MS)
+            // If playback was started again in the meantime, this must not run twice.
+            handler.removeCallbacks(followClock)
+            handler.postDelayed(followClock, wait)
         } catch (_: SalepCoreException) {
             // The project was closed in the meantime.
-            return
+        }
+    }
+
+    /** Returns null if the project was closed in the meantime. */
+    private fun draw(wanted: Request, frame: Long): Shown? {
+        egl.value.use(null)
+        val shown = try {
+            renderer.value.draw(wanted.project, wanted.state, frame)
+        } catch (_: SalepCoreException) {
+            return null
         }
         synchronized(lock) {
             window?.let { window ->
@@ -93,6 +150,12 @@ class Preview(private val context: Context, private val onShown: (Shown) -> Unit
                 egl.value.use(null)
             }
         }
-        onShown(shown)
+        return shown
+    }
+
+    private companion object {
+        const val NO_FRAME = -1L
+        const val SAME_FRAME_WAIT_MS = 5L
+        const val LONGEST_WAIT_MS = 50L
     }
 }

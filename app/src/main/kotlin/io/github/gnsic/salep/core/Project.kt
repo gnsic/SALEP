@@ -73,6 +73,12 @@ data class ProjectState(
     val track: Long,
     val clips: List<Clip>,
 ) {
+    /** Playback calls this for every frame, so it makes no iterator. */
+    fun asset(id: Long): Asset? {
+        for (at in assets.indices) if (assets[at].id == id) return assets[at]
+        return null
+    }
+
     fun clipAt(frame: Long): Clip? = clips.firstOrNull { frame in it.start until it.end }
 
     internal companion object {
@@ -185,6 +191,14 @@ class Project private constructor(private val handle: Long) : Closeable {
     /** Fills [out] and returns one of the `VIDEO_` values of [NativeCore]. */
     fun resolveVideo(track: Long, frame: Long, out: LongArray): Int =
         NativeCore.resolveVideo(handle, track, frame, out)
+
+    /** Fills [out] with the sound between two frames, and returns the number of segments. */
+    fun resolveAudio(track: Long, start: Long, end: Long, out: LongArray): Int =
+        NativeCore.resolveAudio(handle, track, start, end, out)
+
+    fun sampleAt(frame: Long): Long = NativeCore.sampleAt(handle, frame)
+
+    fun frameAtSample(sample: Long): Long = NativeCore.frameAtSample(handle, sample)
 
     /** Where the playhead lands when it is dragged to [frame]: at a cut, if one is within [threshold]. */
     fun snap(frame: Long, threshold: Long): Long =

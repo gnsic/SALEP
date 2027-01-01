@@ -3,6 +3,7 @@ package io.github.gnsic.salep.ui
 
 import android.content.Intent
 import android.graphics.Rect
+import android.media.AudioManager
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
@@ -49,16 +50,35 @@ class TimelineTest {
             val info = VideoFile.open(Fixtures.context, Fixtures.uri("cfr")).use { it.read() }
             project.import(info.toJson(), info.index, 0)
         }
+        open()
+    }
+
+    private fun open() {
         val start = Intent(Fixtures.context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         activity = instrumentation.startActivitySync(start) as MainActivity
         tap("Touch")
         find(CLIP)
     }
 
-    @After
-    fun close() {
+    /** 3 seconds for each clip. With only one, playback can end before the test has seen the screen. */
+    private fun openLongProject(clips: Int = 4) {
+        closeActivity()
+        ProjectStore(root).open(number).use { project ->
+            repeat(clips - 1) { project.insert(project.state.assets.single().id, 0) }
+            assertEquals(clips * 90L, project.state.length)
+        }
+        open()
+    }
+
+    private fun closeActivity() {
         instrumentation.runOnMainSync { activity.finish() }
         instrumentation.waitForIdleSync()
+        waitFor("closing the app") { true.takeIf { activity.isDestroyed } }
+    }
+
+    @After
+    fun close() {
+        closeActivity()
         root.deleteRecursively()
     }
 
@@ -189,7 +209,70 @@ class TimelineTest {
 
     private val whole get() = saved()!!
 
+    // Playing
+
+    /** What the timecode says. */
+    private fun playhead(): Int = waitFor("seeing the time") {
+        everything().firstNotNullOfOrNull { TIMECODE.matchEntire(it.text ?: "") }
+    }.let { match -> match.groupValues.drop(1).map(String::toInt).let { (_, _, seconds, frames) -> seconds * 30 + frames } }
+
     // The tests
+
+    @Test
+    fun playbackRunsToTheEndAndStartsAgain() {
+        openLongProject()
+        tap("Play")
+        find("Pause")
+        waitFor("the playhead moving") { true.takeIf { playhead() in 1..358 } }
+        // Nobody touches anything, so only the end can bring the button back.
+        find("Play")
+        assertEquals("the last frame", 359, playhead())
+        tap("Play")
+        waitFor("starting again") { true.takeIf { playhead() in 1..340 } }
+        tap("Pause")
+        find("Play")
+        val at = playhead()
+        SystemClock.sleep(300)
+        assertEquals("it stays where it stopped", at, playhead())
+    }
+
+    @Test
+    fun touchingTheTimelinePauses() {
+        openLongProject()
+        tap("Play")
+        find("Pause")
+        waitFor("the playhead moving") { true.takeIf { playhead() > 0 } }
+        dragBy(find("Timeline"), 30f.dp())
+        find("Play")
+        val at = playhead()
+        SystemClock.sleep(300)
+        assertEquals("the finger decides where the playhead is", at, playhead())
+    }
+
+    @Test
+    fun splittingWhilePlayingGoesOnPlaying() {
+        openLongProject()
+        tap("Play")
+        waitFor("the playhead moving") { true.takeIf { playhead() > 5 } }
+        tap("Split")
+        val clips = waitForClips("splitting") { it.size == 5 }
+        assertEquals("nothing moves", 360, clips.sumOf { it.length })
+        // It reaches the end on its own.
+        find("Play")
+        assertEquals("the last frame", 359, playhead())
+    }
+
+    @Test
+    fun leavingTheAppPauses() {
+        openLongProject(clips = 12)
+        val audio = Fixtures.context.getSystemService(AudioManager::class.java)
+        tap("Play")
+        val began = SystemClock.uptimeMillis()
+        waitFor("sound") { true.takeIf { audio.isMusicActive } }
+        instrumentation.runOnMainSync { activity.moveTaskToBack(true) }
+        waitFor("silence") { true.takeIf { !audio.isMusicActive } }
+        assertTrue("it only stopped at the end", SystemClock.uptimeMillis() - began < 30_000)
+    }
 
     @Test
     fun draggingTheEndTrimsInOneStep() {
@@ -316,6 +399,7 @@ class TimelineTest {
     }
 
     private companion object {
+        val TIMECODE = Regex("(\\d\\d):(\\d\\d):(\\d\\d):(\\d\\d)")
         const val CLIP = "Clip 1, cfr.mp4"
         const val SECOND_CLIP = "Clip 2, cfr.mp4"
         const val TIMEOUT_MS = 20_000L

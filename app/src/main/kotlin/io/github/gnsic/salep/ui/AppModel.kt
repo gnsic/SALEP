@@ -28,7 +28,9 @@ import io.github.gnsic.salep.core.SalepCoreException
 import io.github.gnsic.salep.core.SavedProject
 import io.github.gnsic.salep.core.Thumbnail
 import io.github.gnsic.salep.core.Timebase
+import io.github.gnsic.salep.media.AudioFocus
 import io.github.gnsic.salep.media.Filmstrip
+import io.github.gnsic.salep.media.Playback
 import io.github.gnsic.salep.media.Preview
 import io.github.gnsic.salep.media.Shown
 import io.github.gnsic.salep.media.VideoDecoder
@@ -78,6 +80,11 @@ class AppModel(app: Application, private val savedState: SavedStateHandle) : And
     private var project: SavedProject? = null
     private var preview: Preview? = null
     private var filmstrip: Filmstrip? = null
+    private val focus = AudioFocus(app, ::pause)
+    private var playback: Playback? = null
+
+    /** What is playing now. */
+    private var run: Playback.Run? by mutableStateOf(null)
     private var importJob: Job? = null
 
     // Reading the codec list is slow, so this is only used on the background thread.
@@ -104,6 +111,12 @@ class AppModel(app: Application, private val savedState: SavedStateHandle) : And
 
     /** What the preview found at [frame]. */
     var shown by mutableStateOf(Shown.GAP)
+        private set
+
+    val isPlaying: Boolean get() = run != null
+
+    /** Whether the sound of a video could not be played since playback last started. */
+    var isMissingSound by mutableStateOf(false)
         private set
 
     /** The clip that the clip tools work on. */
@@ -208,6 +221,7 @@ class AppModel(app: Application, private val savedState: SavedStateHandle) : And
     /** Starts to move or trim [clip]. Nothing changes until [drop]. */
     fun startDrag(clip: Clip, grip: Grip) {
         if (drag != null) return
+        pause()
         selected = clip.id
         drag = Drag(clip, grip, Landing(if (grip == Grip.END) clip.end else clip.start, clip))
     }
@@ -268,13 +282,60 @@ class AppModel(app: Application, private val savedState: SavedStateHandle) : And
 
     fun timecodeAt(frame: Long): String = project?.timecode(frame).orEmpty()
 
-    /** Shows another frame. Values outside the project go to its first or last frame. */
+    /** Plays from the playhead, or from the start if it is at the end. */
+    fun play() {
+        val editing = project ?: return
+        val state = editor?.takeIf { it.length > 0 } ?: return
+        if (isPlaying || drag != null) return
+        if (!focus.take()) {
+            problem = NO_SOUND
+            return
+        }
+        isMissingSound = false
+        if (frame == state.length - 1) moveTo(0)
+        run = playback?.play(editing, state, frame)?.also { preview?.follow(editing, state, it) }
+    }
+
+    /** Stops playback at the frame that is heard now. */
+    fun pause() {
+        val playing = run ?: return
+        // This has to come first. After that, the clock may not go on.
+        val at = playing.frame()
+        stopPlayback()
+        seek(at)
+    }
+
+    private fun stopPlayback() {
+        run = null
+        playback?.stop()
+        focus.give()
+    }
+
+    /** Moves the playhead to what is heard. The editor asks for this once per picture on the screen. */
+    fun followPlayback() {
+        val playing = run ?: return
+        isMissingSound = playing.isMissingSound
+        if (playing.hasEnded) {
+            pause()
+            if (playing.isRefused) problem = NO_SOUND
+        } else {
+            moveTo(playing.frame())
+        }
+    }
+
+    /** Shows another frame, and pauses. Values outside the project go to its first or last frame. */
     fun seek(to: Long) {
         val editing = project ?: return
         val state = editor ?: return
-        frame = to.coerceIn(0, maxOf(state.length - 1, 0))
-        timecode = editing.timecode(frame)
+        if (isPlaying) stopPlayback()
+        moveTo(to.coerceIn(0, maxOf(state.length - 1, 0)))
         preview?.show(editing, state, frame)
+    }
+
+    private fun moveTo(to: Long) {
+        if (to == frame && timecode.isNotEmpty()) return
+        frame = to
+        timecode = timecodeAt(to)
     }
 
     fun attachPreview(surface: Surface, width: Int, height: Int) {
@@ -382,8 +443,9 @@ class AppModel(app: Application, private val savedState: SavedStateHandle) : And
         project = opened
         savedState[OPEN_PROJECT] = opened.number
         preview = Preview(getApplication()) { found -> scope.launch(Dispatchers.Main) { shown = found } }
+        playback = Playback(getApplication())
         filmstrip = Filmstrip(getApplication()) { scope.launch(Dispatchers.Main) { newThumbnails++ } }
-        frame = 0
+        moveTo(0)
         selected = null
         drag = null
         showEditor(withContext(disk) { editorFor(opened) })
@@ -393,11 +455,22 @@ class AppModel(app: Application, private val savedState: SavedStateHandle) : And
     private fun showEditor(editor: Screen.Editor) {
         screen = editor
         if (editor.project.clips.none { it.id == selected }) selected = null
-        // An edit can change the picture, or how long the project is.
-        seek(frame)
+        val playing = run
+        val editing = project
+        if (playing != null && editing != null) {
+            // Playback goes on with the new clips.
+            playing.state = editor.project
+            preview?.follow(editing, editor.project, playing)
+        } else {
+            // An edit can change the picture, or how long the project is.
+            seek(frame)
+        }
     }
 
     private fun closePreview() {
+        stopPlayback()
+        playback?.close()
+        playback = null
         preview?.close()
         preview = null
         filmstrip?.close()
@@ -504,6 +577,9 @@ class AppModel(app: Application, private val savedState: SavedStateHandle) : And
     companion object {
         const val CANNOT_ENCODE = "cannotEncode"
         const val STORAGE = "storage"
+
+        /** Another app, or a call, does not let this one play sound. */
+        const val NO_SOUND = "noSound"
 
         /** The app that has the video only lends it out until this app closes. */
         const val NOT_KEPT = "notKept"

@@ -162,7 +162,7 @@ class VideoFile private constructor(
             return MediaCodecList(MediaCodecList.REGULAR_CODECS).findDecoderForFormat(wanted)
         }
 
-        private fun extractorFor(context: Context, uri: Uri): MediaExtractor {
+        internal fun extractorFor(context: Context, uri: Uri): MediaExtractor {
             val extractor = MediaExtractor()
             try {
                 extractor.setDataSource(context, uri, null)
@@ -176,10 +176,10 @@ class VideoFile private constructor(
             }
         }
 
-        private fun MediaExtractor.tracks(): List<Pair<Int, MediaFormat>> =
+        internal fun MediaExtractor.tracks(): List<Pair<Int, MediaFormat>> =
             (0 until trackCount).map { it to getTrackFormat(it) }
 
-        private val MediaFormat.mime: String get() = getString(MediaFormat.KEY_MIME).orEmpty()
+        internal val MediaFormat.mime: String get() = getString(MediaFormat.KEY_MIME).orEmpty()
     }
 }
 
