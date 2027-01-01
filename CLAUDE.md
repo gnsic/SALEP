@@ -111,5 +111,6 @@ Report what ran and what did not. Never skip or weaken a test to get a pass.
 - Use only official `actions/*`, pinned to a full commit hash.
 - Work on a branch and open a draft pull request. Do not push to `main`.
 - **Never push a version tag or publish a release without the owner's explicit approval for that version.** CI must be green first.
+- v0.1.0 is signed with a debug key that exists only during the release run. Without signing secrets, `release.yml` does this again, but only if the release notes say so.
 - The signing secrets belong to the `release` environment, never to the repository. Only the `build` job of `release.yml` uses them.
 - Never print, commit or ask for signing keys or passwords. The owner adds them as GitHub Secrets.

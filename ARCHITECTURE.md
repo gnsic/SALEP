@@ -384,15 +384,24 @@ The emulators can't run the arm64 release, so they test the `smoke` build. `comp
 
 **`ci.yml`**, on pull requests and pushes to `main`: Rust format, lint and tests; debug and release APK builds; APK verification; emulator tests on Android 10 and on Android 17 with 16 KB memory pages. The APK is kept as a build artifact.
 
-**`release.yml`**, on tags matching `v*`:
-1. Check that the tag matches the version in `Cargo.toml`, which Gradle also uses; that the tagged commit is on `main`; that `release-notes/<tag>.md` exists; and that the `release` environment really requires a reviewer.
+**`release.yml`**, on tags matching `v*`, which are only pushed after the owner approves the version:
+1. Check that the tag matches the version in `Cargo.toml`, which Gradle also uses; that the tagged commit is on `main`; and that `release-notes/<tag>.md` exists.
 2. Run everything in `ci.yml` again.
-3. **Wait for the owner's approval** on the protected `release` environment, because the next step uses the signing key.
-4. Build and sign the APK and AAB. `collect-release.sh` verifies both signatures, checks that they have the same signer, and writes the SHA-256 checksums and the final release notes. The license texts are added to the release files.
-5. **Wait for the owner's approval** again. The signed APK can be downloaded from the workflow run and tried on a phone first.
-6. Publish exactly those files as a GitHub Release, after checking the checksums.
+3. Build and sign the minified release. `collect-release.sh` verifies the APK and its signature, checks that the expected kind of key was used, and writes the SHA-256 checksums and the final release notes. The license texts are added to the release files.
+4. Publish exactly those files as a GitHub Release, after checking the checksums.
 
-A release therefore needs three approvals from the owner: before the tag is pushed, before signing and before publishing. The signing secrets belong to the `release` environment and not to the repository: any workflow on any branch could read repository secrets. The signing key exists only in the owner's backup and in GitHub Secrets. Losing it means existing users can never update.
+The signing secrets decide how step 3 works:
+
+| | No secrets, as in v0.1.0 | All four secrets |
+|---|---|---|
+| Key | A debug key that Gradle makes for this run and that is gone afterwards | The owner's release key |
+| Files | APK | APK and AAB, with the same signer |
+| Approvals after the tag | None | Two, on the protected `release` environment: before signing and before publishing. The workflow stops if the environment has no reviewer. |
+| Later updates | Impossible. Every later version needs an uninstall, which deletes the projects. | Work as usual |
+
+If only some secrets exist, the workflow stops. It also stops if there are none and the release notes don't say that a debug key is used, so a lost secret can't change how a later version is signed.
+
+The signing secrets belong to the `release` environment and not to the repository: any workflow on any branch could read repository secrets. The release key exists only in the owner's backup and in GitHub Secrets. Losing it means existing users can never update.
 
 `versionCode` is `major * 10000 + minor * 100 + patch`, so v0.1.0 is 100.
 
@@ -411,7 +420,7 @@ Import, frame-exact editing, canvas changes, filmstrip zoom to single frames, pr
 | M4 | Timeline | Every command works by touch, down to single-frame zoom |
 | M5 | Playback with audio | Sound and picture stay in sync across cuts |
 | M6 | Export | Re-decoded exports have the exact expected frame at every position |
-| M7 | Release preparation | Signed build passes every check and the owner approves |
+| M7 | Release preparation | Signed build passes every check and the owner approves. v0.1.0 has a debug key; the permanent key follows later. |
 
 Every milestone must also pass `cargo test`, a real APK build, `verify-apk.sh` and the bridge round-trip tests.
 
