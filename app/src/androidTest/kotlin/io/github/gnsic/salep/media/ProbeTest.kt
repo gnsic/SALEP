@@ -12,9 +12,11 @@ import org.junit.Test
 class ProbeTest {
     private val px = ByteBuffer.allocateDirect(320 * 180 * 4)
 
-    private fun number(r: CanvasRenderer, d: VideoDecoder): Int {
+    private fun number(r: CanvasRenderer, d: VideoDecoder) = number(r, d.texture, d.matrix)
+
+    private fun number(r: CanvasRenderer, texture: Int, matrix: FloatArray): Int {
         r.begin(Canvas(320, 180))
-        r.draw(d.texture, d.matrix, 0, 0, 320 * 256, 180 * 256, 0)
+        r.draw(texture, matrix, 0, 0, 320 * 256, 180 * 256, 0)
         GLES30.glBindFramebuffer(GLES30.GL_READ_FRAMEBUFFER, r.framebuffer)
         GLES30.glReadPixels(0, 0, 320, 180, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, px)
         fun white(c: Int, row: Int) = (px.get(((179 - (row * 36 + 18)) * 320 + c * 40 + 20) * 4 + 1).toInt() and 0xFF) > 120
@@ -53,5 +55,40 @@ class ProbeTest {
             Log.i("SalepTest", "$clip@$fps round $round: $wrong wrong of ${order.size}, $wrongRepeats of them repeats")
         }
         r.close(); egl.close(); events.quit()
+    }
+
+    /** No video at all: Android's own software canvas makes the pictures. */
+    @Test
+    fun plainCanvas() {
+        val events = HandlerThread("e").apply { start() }
+        val egl = Egl(); val r = CanvasRenderer()
+        val name = IntArray(1); GLES30.glGenTextures(1, name, 0)
+        val st = android.graphics.SurfaceTexture(name[0]); st.setDefaultBufferSize(320, 180)
+        val arrived = java.util.concurrent.Semaphore(0)
+        st.setOnFrameAvailableListener({ arrived.release() }, Handler(events.looper))
+        val surface = android.view.Surface(st)
+        val paint = android.graphics.Paint(); val matrix = FloatArray(16)
+        var wrong = 0; val notes = ArrayList<String>(); val total = 3000
+        for (i in 0 until total) {
+            val n = i % 250
+            val c = surface.lockCanvas(null)
+            c.drawColor(android.graphics.Color.GRAY)
+            for (col in 0..7) for (row in listOf(1, 3)) {
+                val on = ((n shr (7 - col)) and 1 == 1) == (row == 1)
+                paint.color = if (on) android.graphics.Color.WHITE else android.graphics.Color.BLACK
+                c.drawRect(col * 40f, row * 36f, col * 40f + 40, row * 36f + 36, paint)
+            }
+            surface.unlockCanvasAndPost(c)
+            arrived.acquire(); st.updateTexImage(); st.getTransformMatrix(matrix)
+            val seen = number(r, name[0], matrix)
+            if (seen == n) continue
+            wrong++
+            GLES30.glFinish(); val afterFinish = number(r, name[0], matrix)
+            val started = System.nanoTime(); var later = afterFinish
+            while (later != n && System.nanoTime() - started < 500_000_000) { Thread.sleep(1); later = number(r, name[0], matrix) }
+            notes += "$n saw $seen, after glFinish $afterFinish, then $later in ${(System.nanoTime() - started) / 1_000_000} ms"
+        }
+        Log.i("SalepTest", "plain canvas: $wrong wrong of $total ${notes.take(8)}")
+        surface.release(); st.release(); r.close(); egl.close(); events.quit()
     }
 }

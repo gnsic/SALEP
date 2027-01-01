@@ -10,17 +10,35 @@ failed=0
 ./gradlew installDebug installDebugAndroidTest > /dev/null
 P=io.github.gnsic.salep; R=$P.test/androidx.test.runner.AndroidJUnitRunner
 adb shell nproc
-for _ in $(seq 20); do [ "$(adb shell cat /proc/loadavg | cut -d. -f1)" -lt 4 ] && break; sleep 6; done
-for hogs in 0 8 16; do
-  echo "ROUND with $hogs busy loops"
+settle() { for _ in $(seq 20); do [ "$(adb shell cat /proc/loadavg | cut -d. -f1)" -lt 4 ] && break; sleep 6; done; }
+round() { # busy loops, seconds, tests
+  echo "ROUND with $1 busy loops: $3"
   adb logcat -c
-  for _ in $(seq "$hogs"); do adb shell 'timeout 330 sh -c "while :; do :; done"' > /dev/null 2>&1 & done
+  for _ in $(seq "$1"); do adb shell "timeout $(($2 + 10)) sh -c 'while :; do :; done'" > /dev/null 2>&1 & done
+  local hogs; hogs=$(jobs -p)
   sleep 2
-  timeout 320 adb shell am instrument -w -e class $P.media.ProbeTest $R | grep -E '^(OK|FAIL|Error)|Exception|shortMsg' || true
+  timeout "$2" adb shell am instrument -w -e class "$3" $R > round.txt || true
+  grep -E '^(OK|FAILURES|Tests run|Time)|shortMsg|AssertionError' round.txt | sort -u | cut -c1-700 || true
   adb shell 'pkill -f "while :"' || true
-  wait
+  for hog in $hogs; do wait "$hog" || true; done
   adb logcat -d -s SalepTest:I | grep -o 'SalepTest.*' || true
-done
+}
+exact=$P.media.ExactFrameTest#bFrames,$P.media.ExactFrameTest#variableFrameRate
+settle
+adb shell dumpsys SurfaceFlinger | grep -m1 GLES || true
+for hogs in 0 8 16; do round $hogs 150 $P.media.ProbeTest#plainCanvas; done
+round 8 240 "$exact"
+echo "=== restart with swangle"
+adb emu kill || true
+sleep 15
+"$ANDROID_HOME/emulator/emulator" -avd salep-test -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot \
+  -gpu swangle -memory 3072 > swangle.txt 2>&1 &
+for _ in $(seq 120); do [ "$(timeout 5 adb shell getprop sys.boot_completed 2> /dev/null | tr -d '\r')" = 1 ] && break; sleep 2; done
+settle
+adb shell dumpsys SurfaceFlinger | grep -m1 GLES || true
+for hogs in 0 8 16; do round $hogs 150 $P.media.ProbeTest#plainCanvas; done
+for _ in 1 2 3; do round 8 240 "$exact"; done
+adb emu kill || true
 exit 1
 # A failure is remembered, so that one run shows everything that is wrong.
 ./gradlew connectedDebugAndroidTest || failed=1
