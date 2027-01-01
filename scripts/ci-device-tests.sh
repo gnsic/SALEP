@@ -10,12 +10,13 @@ failed=0
 ./gradlew installDebug installDebugAndroidTest > /dev/null
 P=io.github.gnsic.salep; R=$P.test/androidx.test.runner.AndroidJUnitRunner
 adb shell nproc
-for hogs in 0 4 8; do
+for _ in $(seq 20); do [ "$(adb shell cat /proc/loadavg | cut -d. -f1)" -lt 4 ] && break; sleep 6; done
+for hogs in 0 8 16; do
   echo "ROUND with $hogs busy loops"
   adb logcat -c
-  for _ in $(seq "$hogs"); do adb shell 'timeout 200 sh -c "while :; do :; done"' > /dev/null 2>&1 & done
+  for _ in $(seq "$hogs"); do adb shell 'timeout 330 sh -c "while :; do :; done"' > /dev/null 2>&1 & done
   sleep 2
-  timeout 190 adb shell am instrument -w -e class $P.media.ProbeTest $R | grep -E '^(OK|FAIL|Error)|Exception|shortMsg' || true
+  timeout 320 adb shell am instrument -w -e class $P.media.ProbeTest $R | grep -E '^(OK|FAIL|Error)|Exception|shortMsg' || true
   adb shell 'pkill -f "while :"' || true
   wait
   adb logcat -d -s SalepTest:I | grep -o 'SalepTest.*' || true

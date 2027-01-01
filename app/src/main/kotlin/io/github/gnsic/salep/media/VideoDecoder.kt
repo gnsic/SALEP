@@ -62,7 +62,8 @@ class VideoDecoder(context: Context, uri: Uri, private val index: FrameIndex, ev
 
     /** Puts the frame at exactly [timeUs] into [texture], or throws [VideoException]. */
     fun decode(timeUs: Long) {
-        if (timeUs == shown) return
+        if (timeUs == shown) { note("REPEAT $timeUs"); return }
+        note("WANT $timeUs")
         try {
             // Going on is only possible forwards, and only pays if no keyframe is skipped.
             val nextInput = extractor.sampleTime
@@ -98,6 +99,7 @@ class VideoDecoder(context: Context, uri: Uri, private val index: FrameIndex, ev
         // With any other time, Android can choose a keyframe after the one that is needed.
         extractor.seekTo(keyframeUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
         if (extractor.sampleTime != keyframeUs) fail("No keyframe at $keyframeUs but at ${extractor.sampleTime}")
+        note("SEEK $keyframeUs flush=${keyframe != NOTHING} permits=${arrivals.availablePermits()}")
         if (keyframe != NOTHING) codec.flush()
         decoded = NOTHING
         keyframe = NOTHING
@@ -118,6 +120,7 @@ class VideoDecoder(context: Context, uri: Uri, private val index: FrameIndex, ev
             val isFrame = !ended || output.size > 0
             val found = isFrame && output.presentationTimeUs == timeUs
             codec.releaseOutputBuffer(buffer, found)
+            note("out ${output.presentationTimeUs} f=${output.flags}${if (found) " RENDER" else ""}")
             if (isFrame) decoded = output.presentationTimeUs
             if (found) return
             // Frames come out in display order, so the wanted one will not come any more.
@@ -137,6 +140,7 @@ class VideoDecoder(context: Context, uri: Uri, private val index: FrameIndex, ev
                 val time = extractor.sampleTime
                 if (extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) keyframe = time
                 codec.queueInputBuffer(buffer, 0, size, time, 0)
+                note("in $time")
                 extractor.advance()
             }
         }
@@ -147,6 +151,7 @@ class VideoDecoder(context: Context, uri: Uri, private val index: FrameIndex, ev
         do {
             if (!arrivals.tryAcquire(TIMEOUT_MS, TimeUnit.MILLISECONDS)) fail("The picture at $timeUs never arrived")
             surfaceTexture.updateTexImage()
+            note("tex ${surfaceTexture.timestamp / 1000} permits=${arrivals.availablePermits()}")
         } while (surfaceTexture.timestamp != timeUs * 1000)
         surfaceTexture.getTransformMatrix(matrix)
     }
@@ -164,6 +169,8 @@ class VideoDecoder(context: Context, uri: Uri, private val index: FrameIndex, ev
 
     companion object {
         var keepFrames = true // TEMPORARY
+        val trace = java.util.Collections.synchronizedList(java.util.LinkedList<String>()) // TEMPORARY
+        fun note(s: String) { trace.add(s); if (trace.size > 90) trace.removeAt(0) } // TEMPORARY
         private const val NOTHING = Long.MIN_VALUE
         private const val WAIT_US = 5_000L
         private const val TIMEOUT_MS = 5_000L

@@ -24,30 +24,33 @@ class ProbeTest {
     }
 
     @Test
-    fun hold() {
+    fun pattern() {
         val events = HandlerThread("e").apply { start() }
         val egl = Egl(); val r = CanvasRenderer()
-        for (drop in listOf(true, false)) for (clip in listOf("bframes", "cfr", "opengop", "opengop-hevc")) {
-            VideoDecoder.keepFrames = drop
+        var told = 0
+        for (round in 1..2) for ((clip, fps) in listOf("bframes" to 60, "vfr" to 60, "vfr" to 30, "bframes" to 30)) {
             val uri = Fixtures.uri(clip)
             val info = VideoFile.open(Fixtures.context, uri).use { it.read() }
             val times = info.index.times.sorted()
+            val project = (0..(times.last() * fps / 1_000_000).toInt()).map { f -> times.indexOfLast { it <= (f * 1_000_000L + 430_000) / fps } }
+            val order = project + project.reversed().filterIndexed { i, _ -> i % 3 == 0 } + project.shuffled(kotlin.random.Random(7)).take(60)
+            var wrong = 0; var wrongRepeats = 0
             VideoDecoder(Fixtures.context, uri, info.index, Handler(events.looper)).use { d ->
-                var firstWrong = 0; var changed = 0; val notes = ArrayList<String>()
-                for ((i, t) in times.withIndex()) {
-                    d.decode(t)
-                    val first = number(r, d)
-                    if (first != i) { firstWrong++; notes += "$i first $first" }
-                    val started = System.nanoTime(); val seen = ArrayList<String>(); var last = first
-                    repeat(8) {
-                        Thread.sleep(4)
-                        val n = number(r, d)
-                        if (n != last) { seen += "$n@${(System.nanoTime() - started) / 1_000_000}ms"; last = n }
+                for ((at, i) in order.withIndex()) {
+                    d.decode(times[i])
+                    val n = number(r, d)
+                    if (n == i) continue
+                    wrong++
+                    val repeat = at > 0 && order[at - 1] == i
+                    if (repeat) wrongRepeats++
+                    val again = number(r, d); Thread.sleep(50); val later = number(r, d)
+                    if (told++ < 6) {
+                        Log.i("SalepTest", "WRONG $clip@$fps step $at of ${order.size} (in order: ${at < project.size}) wanted $i (${times[i]}) saw $n, again $again, later $later, repeat $repeat, steps ${order.subList(maxOf(0, at - 5), at + 1)}")
+                        VideoDecoder.trace.toList().takeLast(60).chunked(12).forEach { Log.i("SalepTest", "   $it") }
                     }
-                    if (seen.isNotEmpty()) { changed++; notes += "$i became $seen" }
                 }
-                Log.i("SalepTest", "$clip keepFrames=$drop: first wrong $firstWrong, changed while held $changed of ${times.size} ${notes.take(14)}")
             }
+            Log.i("SalepTest", "$clip@$fps round $round: $wrong wrong of ${order.size}, $wrongRepeats of them repeats")
         }
         r.close(); egl.close(); events.quit()
     }
