@@ -289,6 +289,13 @@ def main(apk, pictures):
     check_touch_targets("the empty list")
     picture("1-empty-list")
 
+    tap("Licenses")
+    wait("Third-party licenses", "Part 1: Apache License 2.0")
+    check_touch_targets("the licenses")
+    picture("1-licenses")
+    tap("Back")
+    wait("No projects yet")
+
     tap("New project")
     screen = wait("Create project")
     tall, square, portrait = (preset_size(p, screen) for p in ("9:16", "1:1", "4:5"))

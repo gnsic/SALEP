@@ -55,6 +55,8 @@ sealed interface Screen {
     /** [entries] is null until the list has been read. */
     data class Projects(val entries: List<ProjectEntry>?) : Screen
 
+    data class Licenses(val paragraphs: List<String>) : Screen
+
     data class NewProject(val number: Int, val presets: List<CanvasPreset>) : Screen
 
     /** [isSaved] is false when the last edit could not be written to disk. */
@@ -83,7 +85,7 @@ sealed interface Export {
  * All file and Rust work runs on one background thread, in the order it was asked for.
  * A screen shows an edit only after it was saved.
  */
-class AppModel(app: Application, private val savedState: SavedStateHandle) : AndroidViewModel(app) {
+class AppModel(private val app: Application, private val savedState: SavedStateHandle) : AndroidViewModel(app) {
     private val store = ProjectStore(File(app.filesDir, "projects"))
     private val disk = Dispatchers.IO.limitedParallelism(1)
 
@@ -174,6 +176,12 @@ class AppModel(app: Application, private val savedState: SavedStateHandle) : And
     }
 
     fun showList() = exclusive { showProjects() }
+
+    fun showLicenses() = exclusive {
+        screen = withContext(disk) {
+            Screen.Licenses(LICENSE_FILES.flatMap { name -> paragraphs(app.assets.open(name).bufferedReader().use { it.readText() }) })
+        }
+    }
 
     fun create(name: String, timebase: Timebase, canvas: Canvas) = exclusive {
         show(
