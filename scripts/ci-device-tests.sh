@@ -28,22 +28,6 @@ sleep 5
 nice="$(adb shell 'su 0 cut -d " " -f 19 /proc/$(pidof media.swcodec)/stat' | tr -d '\r')"
 [ "$nice" = 19 ] || { echo "The decoder is not slowed down: its priority is '$nice'" >&2; exit 1; }
 
-# TEMPORARY: the new test must fail without the fix.
-if [ "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" -ge 30 ]; then
-  ./gradlew installDebug installDebugAndroidTest > /dev/null
-  E=io.github.gnsic.salep.media.ExactFrameTest
-  run() {
-    echo "ROUND $1"
-    timeout 200 adb shell am instrument -w $2 -e class "$3" io.github.gnsic.salep.test/androidx.test.runner.AndroidJUnitRunner > round.txt || echo "cut off"
-    grep -E '^(OK|FAILURES|Tests run|Time|[0-9]+\) )|shortMsg|AssertionError' round.txt | sort -u | cut -c1-6000 || true
-  }
-  for n in 1 2 3; do
-    run "old, $n" "-e old yes" $E#aPictureIsFinishedBeforeItIsShown
-    run "new, $n" "" $E#aPictureIsFinishedBeforeItIsShown
-  done
-  rm -f round.txt
-fi
-
 # A failure is remembered, so that one run shows everything that is wrong.
 ./gradlew connectedDebugAndroidTest || failed=1
 kill "$slowing"
