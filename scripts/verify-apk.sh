@@ -73,6 +73,11 @@ done < <(find "$work/lib" -name '*.so' | sort)
 "$tools/zipalign" -c -P 16 4 "$apk" || fail "libraries are not aligned to 16 KB inside the APK"
 echo "ok: 16 KB alignment inside the APK"
 
+for text in LICENSE THIRD_PARTY_LICENSES.txt; do
+  unzip -p "$apk" "assets/$text" | cmp -s - "$root/$text" || fail "$text in the APK is missing or not the one in the repository"
+done
+echo "ok: license texts"
+
 requested="$("$tools/aapt2" dump permissions "$apk" | sed -nE "s/^uses-permission[^:]*: name='([^']+)'.*/\1/p" \
   | { grep -vxF "$allowed_permission" || true; } | sorted)"
 same "permissions" "" "$requested"

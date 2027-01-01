@@ -25,6 +25,8 @@ scripts/verify-apk.sh app/build/outputs/apk/debug/app-debug.apk
 ./gradlew assembleSmoke             # minified release build for x86_64 emulators
 scripts/smoke-test.py app/build/outputs/apk/smoke/app-smoke.apk # needs an emulator; kills the app to test autosave
 
+scripts/make-licenses.py            # after a dependency changed; CI fails if the license file is out of date
+
 # Only to change the test clips. Needs FFmpeg, which the app, the build and CI never use
 scripts/make-fixtures.sh
 ```
@@ -91,7 +93,7 @@ The app version is written once, in the root `Cargo.toml`. Gradle reads it from 
 - No FFmpeg in the app, the build or CI. No Media3, dependency-injection, navigation, image-loading or JSON libraries.
 - No network code, analytics or crash reporting.
 - **No permissions, not even INTERNET.**
-- A new dependency needs a written reason in the pull request and the owner's approval. This includes test and build dependencies.
+- A new dependency needs a written reason in the pull request and the owner's approval. This includes test and build dependencies. Run `scripts/make-licenses.py` after every change, and read what it changed.
 - No placeholder screens, mocked features or unused options.
 
 ## Before saying something works

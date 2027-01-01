@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Checks the signed APK and AAB, and puts everything that a release needs in one folder.
 # Usage: scripts/collect-release.sh <tag> <folder>, after ./gradlew assembleRelease bundleRelease with a key.
-#   <folder>/files     the APK, the AAB and SHA256SUMS
+#   <folder>/files     the APK, the AAB, the license texts and SHA256SUMS
 #   <folder>/notes.md  the text of the release
 set -euo pipefail
 
@@ -37,11 +37,17 @@ abis="$(unzip -Z1 "$aab" 'base/lib/*' | cut -d / -f 3 | sort -u | paste -sd' ' -
 [ "$abis" = arm64-v8a ] || fail "ABIs in the AAB: expected [arm64-v8a], found [$abis]"
 echo "ok: ABIs in the AAB: $abis"
 
+for text in LICENSE THIRD_PARTY_LICENSES.txt; do
+  unzip -p "$aab" "base/assets/$text" | cmp -s - "$text" || fail "$text in the AAB is missing or not the one in the repository"
+done
+echo "ok: license texts in the AAB"
+
 [ ! -e "$out" ] || fail "$out already exists"
 mkdir -p "$out/files"
 cp "$apk" "$out/files/salep-$tag-arm64-v8a.apk"
 cp "$aab" "$out/files/salep-$tag.aab"
-(cd "$out/files" && sha256sum salep-* | tee SHA256SUMS)
+cp LICENSE THIRD_PARTY_LICENSES.txt "$out/files/"
+(cd "$out/files" && sha256sum -- * > ../SHA256SUMS && mv ../SHA256SUMS . && cat SHA256SUMS)
 {
   cat "$notes"
   printf '\n## Check your download\n\n'

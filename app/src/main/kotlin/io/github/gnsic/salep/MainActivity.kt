@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.ui.Modifier
 import io.github.gnsic.salep.ui.AppModel
 import io.github.gnsic.salep.ui.EditorScreen
+import io.github.gnsic.salep.ui.LicensesScreen
 import io.github.gnsic.salep.ui.NewProjectScreen
 import io.github.gnsic.salep.ui.ProjectListScreen
 import io.github.gnsic.salep.ui.Screen
@@ -38,6 +39,7 @@ class MainActivity : ComponentActivity() {
                 Box(Modifier.fillMaxSize().background(Palette.window).safeDrawingPadding()) {
                     when (val screen = model.screen) {
                         is Screen.Projects -> ProjectListScreen(model, screen.entries)
+                        is Screen.Licenses -> LicensesScreen(model, screen.paragraphs)
                         is Screen.NewProject -> NewProjectScreen(model, screen.number, screen.presets)
                         is Screen.Editor -> EditorScreen(model, screen.project, screen.isSaved, screen.presets)
                     }

@@ -40,6 +40,8 @@ jobs:
       - run: scripts/setup-android.sh
       - name: Build, lint and run JVM tests
         run: ./gradlew assembleDebug assembleRelease assembleSmoke lintDebug testDebugUnitTest
+      - name: The license texts name every library
+        run: scripts/make-licenses.py --check
       - name: Verify the debug APK
         run: scripts/verify-apk.sh app/build/outputs/apk/debug/app-debug.apk
       - name: Verify the unsigned release APK

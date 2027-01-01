@@ -144,6 +144,28 @@ abstract class CargoNdkBuild @Inject constructor(private val exec: ExecOperation
     }
 }
 
+/** Puts the license texts from the top folder into the APK, so that they exist only once. */
+abstract class CopyLicenses @Inject constructor(private val files: FileSystemOperations) : DefaultTask() {
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.NAME_ONLY)
+    abstract val texts: ConfigurableFileCollection
+
+    @get:OutputDirectory abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun copy() {
+        files.sync {
+            from(texts)
+            into(outputDir)
+        }
+    }
+}
+
+val copyLicenses = tasks.register<CopyLicenses>("copyLicenses") {
+    description = "Copies the license texts for the APK."
+    texts.from(rootProject.files("LICENSE", "THIRD_PARTY_LICENSES.txt"))
+}
+
 val rustSources = rootProject.files("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rust")
 
 androidComponents {
@@ -160,6 +182,7 @@ androidComponents {
             sources.from(rustSources)
         }
         variant.sources.jniLibs?.addGeneratedSourceDirectory(task, CargoNdkBuild::outputDir)
+        variant.sources.assets?.addGeneratedSourceDirectory(copyLicenses, CopyLicenses::outputDir)
     }
 }
 

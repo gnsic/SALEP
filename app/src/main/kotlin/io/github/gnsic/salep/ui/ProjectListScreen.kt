@@ -79,11 +79,14 @@ fun ProjectListScreen(model: AppModel, entries: List<ProjectEntry>?) {
                 }
             }
         }
-        Label(
-            stringResource(R.string.version, model.coreVersion),
-            Modifier.align(Alignment.CenterHorizontally).padding(12.dp),
-            Type.small,
-        )
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+            Arrangement.SpaceBetween,
+            Alignment.CenterVertically,
+        ) {
+            Label(stringResource(R.string.version, model.coreVersion), style = Type.small)
+            Button(stringResource(R.string.licenses), model::showLicenses)
+        }
     }
 
     val entry = entries?.find { it.number == chosen }

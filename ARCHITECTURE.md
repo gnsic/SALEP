@@ -374,7 +374,9 @@ Test clips cover constant and variable frame rates, B-frames, open groups in H.2
 
 **What emulators cannot show:** how late sound is on a real loudspeaker or Bluetooth headphones, and whether a phone keeps up with 4K. the emulator draws the bytes of 10-bit pictures as if they were colours, and none of its decoders converts HDR. So CI checks 10-bit clips only for exact times, and reads frame numbers from an 8-bit HDR clip. Whether 10-bit HDR looks right is part of the check on a real phone.
 
-`verify-apk.sh` checks that `lib/<abi>/libsalep_jni.so` exists for exactly the expected ABIs, is built for the right CPU, exports a symbol for every Kotlin `external`, supports 16 KB memory pages, that the APK has the version from `Cargo.toml`, and that it requests no permissions.
+`verify-apk.sh` checks that `lib/<abi>/libsalep_jni.so` exists for exactly the expected ABIs, is built for the right CPU, exports a symbol for every Kotlin `external`, supports 16 KB memory pages, that the APK has the version from `Cargo.toml` and the license texts from the repository, and that it requests no permissions.
+
+`make-licenses.py` writes `THIRD_PARTY_LICENSES.txt` from the libraries that Gradle and Cargo really put into the release. CI checks that the file is up to date, and a library with an unknown license stops it. The app shows the file and SALEP's own license without a network, and both are also release files.
 
 The emulators can't run the arm64 release, so they test the `smoke` build. `compare-apks.sh` checks that the two APKs differ only in their native libraries.
 
@@ -386,7 +388,7 @@ The emulators can't run the arm64 release, so they test the `smoke` build. `comp
 1. Check that the tag matches the version in `Cargo.toml`, which Gradle also uses; that the tagged commit is on `main`; that `release-notes/<tag>.md` exists; and that the `release` environment really requires a reviewer.
 2. Run everything in `ci.yml` again.
 3. **Wait for the owner's approval** on the protected `release` environment, because the next step uses the signing key.
-4. Build and sign the APK and AAB. `collect-release.sh` verifies both signatures, checks that they have the same signer, and writes the SHA-256 checksums and the final release notes.
+4. Build and sign the APK and AAB. `collect-release.sh` verifies both signatures, checks that they have the same signer, and writes the SHA-256 checksums and the final release notes. The license texts are added to the release files.
 5. **Wait for the owner's approval** again. The signed APK can be downloaded from the workflow run and tried on a phone first.
 6. Publish exactly those files as a GitHub Release, after checking the checksums.
 

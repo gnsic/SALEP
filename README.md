@@ -20,4 +20,4 @@ scripts/verify-apk.sh app/build/outputs/apk/debug/app-debug.apk
 
 ## License
 
-[GPL-3.0-or-later](LICENSE)
+[GPL-3.0-or-later](LICENSE). The app contains other libraries: [`THIRD_PARTY_LICENSES.txt`](THIRD_PARTY_LICENSES.txt) has their licenses.
