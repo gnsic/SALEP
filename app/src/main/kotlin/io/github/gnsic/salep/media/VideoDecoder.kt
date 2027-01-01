@@ -163,6 +163,7 @@ class VideoDecoder(context: Context, uri: Uri, private val index: FrameIndex, ev
     private fun deadline() = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(TIMEOUT_MS)
 
     companion object {
+        var keepFrames = true // TEMPORARY
         private const val NOTHING = Long.MIN_VALUE
         private const val WAIT_US = 5_000L
         private const val TIMEOUT_MS = 5_000L
@@ -196,7 +197,7 @@ class VideoDecoder(context: Context, uri: Uri, private val index: FrameIndex, ev
             // The renderer turns the picture. If the decoder did it too, it would turn twice.
             wanted.setInteger(MediaFormat.KEY_ROTATION, 0)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                wanted.setInteger(MediaFormat.KEY_ALLOW_FRAME_DROP, 0)
+                if (keepFrames) wanted.setInteger(MediaFormat.KEY_ALLOW_FRAME_DROP, 0)
                 if (isHdr) wanted.setInteger(MediaFormat.KEY_COLOR_TRANSFER_REQUEST, SDR)
             }
             val codec = MediaCodec.createByCodecName(decoder)
