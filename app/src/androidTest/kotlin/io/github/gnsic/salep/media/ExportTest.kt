@@ -204,6 +204,15 @@ class ExportTest {
             }
             val before = colors(project)
             export(project)
+            // The encoder's own label, and the one that Android's muxer adds in front of it.
+            fun hex(bytes: ByteArray) = bytes.joinToString("") { "%02x".format(it) }
+            VideoFile.open(context, Uri.fromFile(target)).use {
+                Log.i(TAG, "colour label in H.264: ${hex(ByteArray(it.format.getByteBuffer("csd-0")!!.remaining()).also(it.format.getByteBuffer("csd-0")!!::get))}")
+                Log.i(TAG, "colours that Android reads: ${listOf("color-standard", "color-range", "color-transfer").map { key -> it.format.getInteger(key, 0) }}")
+            }
+            val file = target.readBytes()
+            val label = (0..file.size - 20).firstOrNull { String(file, it, 4, Charsets.US_ASCII) == "colr" }
+            Log.i(TAG, "colour label in MP4: ${label?.let { hex(file.copyOfRange(it, it + 15)) }}")
             val after = exported(project).use(::colors)
             val worst = before.indices.maxOf { cell -> (0..2).maxOf { abs(before[cell][it] - after[cell][it]) } }
             Log.i(TAG, "colours differ by up to $worst of 255")

@@ -193,8 +193,8 @@ def preset_size(label, screen):
     return next(t for t in texts[texts.index(label) :] if re.fullmatch(r"\d+ × \d+", t))
 
 
-def tap(name):
-    left, top, right, bottom = bounds(find(name, wait(name)))
+def tap(name, screen=None):
+    left, top, right, bottom = bounds(find(name, screen or wait(name)))
     shell(f"input tap {(left + right) // 2} {(top + bottom) // 2}")
 
 
@@ -238,10 +238,10 @@ def type_into(field, text):
     shell("input keyevent KEYCODE_ENTER")
 
 
-def check_touch_targets(where):
+def check_touch_targets(where, screen=None):
     """Everything that can be touched must be at least 48 dp wide and high."""
     density = int(re.findall(r"\d+", shell("wm density"))[-1]) / 160
-    targets = [n for n in nodes() if n.get("clickable") == "true" and n.get("package") == APP]
+    targets = [n for n in screen or nodes() if n.get("clickable") == "true" and n.get("package") == APP]
     if not targets:
         raise SystemExit(f"FAIL: nothing can be touched in {where}")
     for node in targets:
@@ -434,14 +434,16 @@ def main(apk, pictures):
         if file.startswith("Beach trip"):
             shell(f"rm '{DOWNLOADS}/{file}'")
     file = start_export()
-    wait("Exporting video", "Keep SALEP open until this is done. If you leave, the export may stop.")
-    check_touch_targets("the export window")
-    picture("10-exporting")
-    tap("Cancel")
+    # The screen is read only once, because that can take long while the progress changes.
+    warning = "Keep SALEP open until this is done. If you leave, the export may stop."
+    screen = wait("Exporting video", warning, "Cancel")
+    tap("Cancel", screen)
+    check_touch_targets("the export window", screen)
     wait("Export", gone=["Exporting video"])
     wait_for_file(file, "cancelled the export", lambda size: size is None)
     file = start_export()
     wait_for_file(file, "the export has begun", lambda size: size)
+    picture("10-exporting")
     kill()
     start()
     wait("The last export stopped because SALEP was closed. The unfinished file has been removed.")
