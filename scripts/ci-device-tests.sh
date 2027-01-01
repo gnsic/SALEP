@@ -23,18 +23,9 @@ round() { # busy loops, test
   for hog in "${hogs[@]}"; do kill "$hog" 2> /dev/null || true; done
   adb logcat -d -s SalepTest:I | grep -o 'SalepTest: .*' || true
 }
-rounds() { settle; round 8 handOver; round 8 pattern; round 16 handOver; round 16 pattern; }
-rounds
-if [ "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" -ge 30 ]; then
-  echo "=== restart with swangle"
-  adb emu kill || true
-  sleep 15
-  "$ANDROID_HOME/emulator/emulator" -avd salep-test -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot \
-    -gpu swangle -memory 3072 > swangle.txt 2>&1 &
-  for _ in $(seq 120); do [ "$(timeout 5 adb shell getprop sys.boot_completed 2> /dev/null | tr -d '\r')" = 1 ] && break; sleep 2; done
-  rounds
-  timeout 20 adb emu kill || true
-fi
+settle
+for hogs in 0 4 8 16; do round $hogs ends; done
+adb logcat -d -b crash -t 60 || true
 exit 1
 # A failure is remembered, so that one run shows everything that is wrong.
 ./gradlew connectedDebugAndroidTest || failed=1

@@ -39,8 +39,13 @@ class VideoDecoder(context: Context, uri: Uri, private val index: FrameIndex, ev
     /** The time of the frame in [texture]. */
     private var shown = NOTHING
 
-    /** The time of the last frame that came out of the decoder since the last seek. */
+    /** The time of the last frame that was shown or skipped since the last seek. */
     private var decoded = NOTHING
+
+    /** The frame after [decoded], if it has come out of the decoder already. */
+    private var next = NONE
+    private var nextTime = NOTHING
+    private var outputEnded = false
 
     /** The latest keyframe that went into the decoder since the last seek. */
     private var keyframe = NOTHING
@@ -62,8 +67,7 @@ class VideoDecoder(context: Context, uri: Uri, private val index: FrameIndex, ev
 
     /** Puts the frame at exactly [timeUs] into [texture], or throws [VideoException]. */
     fun decode(timeUs: Long) {
-        if (timeUs == shown) { note("REPEAT $timeUs"); return }
-        note("WANT $timeUs")
+        if (timeUs == shown) return
         try {
             // Going on is only possible forwards, and only pays if no keyframe is skipped.
             val nextInput = extractor.sampleTime
@@ -99,32 +103,52 @@ class VideoDecoder(context: Context, uri: Uri, private val index: FrameIndex, ev
         // With any other time, Android can choose a keyframe after the one that is needed.
         extractor.seekTo(keyframeUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
         if (extractor.sampleTime != keyframeUs) fail("No keyframe at $keyframeUs but at ${extractor.sampleTime}")
-        note("SEEK $keyframeUs flush=${keyframe != NOTHING} permits=${arrivals.availablePermits()}")
         if (keyframe != NOTHING) codec.flush()
         decoded = NOTHING
+        next = NONE
+        outputEnded = false
         keyframe = NOTHING
         inputEnded = false
     }
 
     private fun decodeUntil(timeUs: Long) {
-        var deadline = deadline()
+        if (next == NONE) readNext()
         while (true) {
+            // Frames come out in display order, so the wanted one will not come any more.
+            if (next == NONE || nextTime > timeUs) fail("There is no frame at $timeUs, only at $decoded")
+            val buffer = next
+            val found = nextTime == timeUs
+            next = NONE
+            decoded = nextTime
+            if (found && !waitForNext) { codec.releaseOutputBuffer(buffer, true); return } // TEMPORARY
+            if (!found) codec.releaseOutputBuffer(buffer, false)
+            // Android's own decoders can announce a picture before they have finished writing it.
+            // They have finished once the next one comes out.
+            readNext()
+            if (!found) continue
+            codec.releaseOutputBuffer(buffer, true)
+            return
+        }
+    }
+
+    /** Waits for the next frame to come out of the decoder. At the end there is [NONE]. */
+    private fun readNext() {
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(TIMEOUT_MS)
+        while (!outputEnded) {
             fillInput()
             val buffer = codec.dequeueOutputBuffer(output, WAIT_US)
             if (buffer < 0) {
-                if (System.nanoTime() > deadline) fail("Waited too long for $timeUs")
+                if (System.nanoTime() > deadline) fail("Waited too long after $decoded")
                 continue
             }
-            deadline = deadline()
-            val ended = output.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
-            val isFrame = !ended || output.size > 0
-            val found = isFrame && output.presentationTimeUs == timeUs
-            codec.releaseOutputBuffer(buffer, found)
-            note("out ${output.presentationTimeUs} f=${output.flags}${if (found) " RENDER" else ""}")
-            if (isFrame) decoded = output.presentationTimeUs
-            if (found) return
-            // Frames come out in display order, so the wanted one will not come any more.
-            if (ended || decoded > timeUs) fail("There is no frame at $timeUs, only at $decoded")
+            outputEnded = output.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
+            if (outputEnded && output.size == 0) {
+                codec.releaseOutputBuffer(buffer, false)
+            } else {
+                next = buffer
+                nextTime = output.presentationTimeUs
+                return
+            }
         }
     }
 
@@ -140,7 +164,6 @@ class VideoDecoder(context: Context, uri: Uri, private val index: FrameIndex, ev
                 val time = extractor.sampleTime
                 if (extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) keyframe = time
                 codec.queueInputBuffer(buffer, 0, size, time, 0)
-                note("in $time")
                 extractor.advance()
             }
         }
@@ -151,7 +174,6 @@ class VideoDecoder(context: Context, uri: Uri, private val index: FrameIndex, ev
         do {
             if (!arrivals.tryAcquire(TIMEOUT_MS, TimeUnit.MILLISECONDS)) fail("The picture at $timeUs never arrived")
             surfaceTexture.updateTexImage()
-            note("tex ${surfaceTexture.timestamp / 1000} permits=${arrivals.availablePermits()}")
         } while (surfaceTexture.timestamp != timeUs * 1000)
         surfaceTexture.getTransformMatrix(matrix)
     }
@@ -165,13 +187,10 @@ class VideoDecoder(context: Context, uri: Uri, private val index: FrameIndex, ev
 
     private fun fail(message: String): Nothing = throw VideoException(VideoException.DECODING, message)
 
-    private fun deadline() = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(TIMEOUT_MS)
-
     companion object {
-        var keepFrames = true // TEMPORARY
-        val trace = java.util.Collections.synchronizedList(java.util.LinkedList<String>()) // TEMPORARY
-        fun note(s: String) { trace.add(s); if (trace.size > 90) trace.removeAt(0) } // TEMPORARY
+        var waitForNext = true // TEMPORARY
         private const val NOTHING = Long.MIN_VALUE
+        private const val NONE = -1
         private const val WAIT_US = 5_000L
         private const val TIMEOUT_MS = 5_000L
 
@@ -204,7 +223,7 @@ class VideoDecoder(context: Context, uri: Uri, private val index: FrameIndex, ev
             // The renderer turns the picture. If the decoder did it too, it would turn twice.
             wanted.setInteger(MediaFormat.KEY_ROTATION, 0)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                if (keepFrames) wanted.setInteger(MediaFormat.KEY_ALLOW_FRAME_DROP, 0)
+                wanted.setInteger(MediaFormat.KEY_ALLOW_FRAME_DROP, 0)
                 if (isHdr) wanted.setInteger(MediaFormat.KEY_COLOR_TRANSFER_REQUEST, SDR)
             }
             val codec = MediaCodec.createByCodecName(decoder)
