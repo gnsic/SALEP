@@ -62,19 +62,25 @@ class ExactFrameTest {
         return Picture.read(renderer, state.canvas).number()
     }
 
+    private fun checkNumbers(name: String, frames: List<Long>, wanted: List<Int>, seen: List<Int>) {
+        val wrong = frames.indices.filter { wanted[it] != seen[it] }
+            .map { "frame ${frames[it]} shows ${seen[it]} instead of ${wanted[it]}" }
+        assertEquals(name, emptyList<String>(), wrong)
+    }
+
     private fun checkClip(clip: String, timebase: Timebase) {
         val times = Fixtures.times(clip)
         val started = System.nanoTime()
         project(clip, timebase).use { project ->
             val frames = (0 until project.state.length).toList()
             val inOrder = frames.map { project.numberAt(it) }
-            assertEquals("$clip in order", frames.map { expected(times, timebase, it) }, inOrder)
+            checkNumbers("$clip in order", frames, frames.map { expected(times, timebase, it) }, inOrder)
             assertEquals("$clip starts with its first frame", 0, inOrder.first())
             assertEquals("$clip ends with its last frame", times.lastIndex, inOrder.last())
 
             // Scrubbing goes backwards and jumps. Every jump must give the same picture again.
             val jumps = frames.reversed().filter { it % 3 == 0L } + frames.shuffled(Random(7)).take(60)
-            assertEquals("$clip with jumps", jumps.map { inOrder[it.toInt()] }, jumps.map { project.numberAt(it) })
+            checkNumbers("$clip with jumps", jumps, jumps.map { inOrder[it.toInt()] }, jumps.map { project.numberAt(it) })
             val ms = (System.nanoTime() - started) / 1_000_000
             Log.i(TAG, "$clip at ${timebase.label} fps: ${frames.size + jumps.size} exact frames in $ms ms")
         }
