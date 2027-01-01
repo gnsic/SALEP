@@ -41,7 +41,7 @@ class PreviewTest {
 
     private fun import() {
         val info = VideoFile.open(Fixtures.context, Fixtures.uri("cfr")).use { it.read() }
-        project.import(info.toJson(), info.index)
+        project.import(info.toJson(), info.index, 0)
     }
 
     /** Waits until the window shows [number], or black if it is null. */

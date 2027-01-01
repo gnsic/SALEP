@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -31,6 +32,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import io.github.gnsic.salep.R
 import io.github.gnsic.salep.core.Canvas
+import io.github.gnsic.salep.core.Clip
 import io.github.gnsic.salep.core.ProjectState
 import io.github.gnsic.salep.media.Shown
 import io.github.gnsic.salep.ui.kit.Button
@@ -42,13 +44,17 @@ import io.github.gnsic.salep.ui.kit.IconButton
 import io.github.gnsic.salep.ui.kit.Icons
 import io.github.gnsic.salep.ui.kit.Label
 import io.github.gnsic.salep.ui.kit.Palette
-import io.github.gnsic.salep.ui.kit.Slider
 import io.github.gnsic.salep.ui.kit.TopBar
 import io.github.gnsic.salep.ui.kit.Type
 
 @Composable
 fun EditorScreen(model: AppModel, project: ProjectState, isSaved: Boolean, presets: List<CanvasPreset>) {
     var choosingCanvas by rememberSaveable { mutableStateOf(false) }
+    var choosingVideo by rememberSaveable { mutableStateOf(false) }
+    val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) model.import(uri)
+    }
+    val pickVideo = { videoPicker.launch(arrayOf("video/*")) }
     BackHandler { model.leaveEditor() }
 
     Column(Modifier.fillMaxSize()) {
@@ -67,8 +73,21 @@ fun EditorScreen(model: AppModel, project: ProjectState, isSaved: Boolean, prese
             }
         }
         PreviewArea(model, project.canvas, Modifier.weight(1f))
-        if (project.length > 0) FrameControls(model, project.length)
-        EditorTools(model, project, { choosingCanvas = true })
+        if (project.length > 0) {
+            FrameControls(model, project)
+            Timeline(model, project)
+        }
+        val clip = project.clips.firstOrNull { it.id == model.selected }
+        Tools {
+            if (clip != null) {
+                ClipTools(model, clip)
+            } else {
+                // Without any videos there is nothing to choose between.
+                ProjectTools(project, { if (project.assets.isEmpty()) pickVideo() else choosingVideo = true }) {
+                    choosingCanvas = true
+                }
+            }
+        }
     }
 
     val problem = model.problem
@@ -78,6 +97,7 @@ fun EditorScreen(model: AppModel, project: ProjectState, isSaved: Boolean, prese
     }
     when {
         choosingCanvas -> CanvasDialog(model, project.canvas, presets, dismiss)
+        choosingVideo -> VideoDialog(model, project, pickVideo) { choosingVideo = false }
         model.importProgress != null -> ImportDialog(model)
         model.hasWrongColors -> ColorsDialog(model)
         problem == AppModel.UNSAVED -> LeaveDialog(model)
@@ -145,40 +165,73 @@ private fun PreviewArea(model: AppModel, canvas: Canvas, modifier: Modifier) {
 }
 
 @Composable
-private fun FrameControls(model: AppModel, length: Long) {
+private fun FrameControls(model: AppModel, project: ProjectState) {
+    val frame = model.frame
     Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(Icons.PreviousFrame, stringResource(R.string.previous_frame), { model.seek(model.frame - 1) }, model.frame > 0)
+        IconButton(Icons.PreviousFrame, stringResource(R.string.previous_frame), { model.seek(frame - 1) }, frame > 0)
         Label(model.timecode)
-        IconButton(Icons.NextFrame, stringResource(R.string.next_frame), { model.seek(model.frame + 1) }, model.frame < length - 1)
-        Slider(stringResource(R.string.position), model.frame, model.timecode, length - 1, model::seek, Modifier.weight(1f))
+        IconButton(Icons.NextFrame, stringResource(R.string.next_frame), { model.seek(frame + 1) }, frame < project.length - 1)
+        Spacer(Modifier.weight(1f))
+        // At the first frame of a clip there is a cut already.
+        val canSplit = project.clipAt(frame)?.let { it.start < frame } == true
+        Button(stringResource(R.string.split), model::split, enabled = canSplit)
     }
 }
 
 @Composable
-private fun EditorTools(model: AppModel, project: ProjectState, onChooseCanvas: () -> Unit) {
-    val pickVideo = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) model.import(uri)
-    }
+private fun Tools(content: @Composable () -> Unit) {
     FlowRow(
         Modifier.fillMaxWidth().background(Palette.panel).padding(12.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
         itemVerticalAlignment = Alignment.CenterVertically,
-    ) {
-        Button(
-            stringResource(R.string.add_video),
-            { pickVideo.launch(arrayOf("video/*")) },
-            kind = if (project.clips.isEmpty()) ButtonKind.Main else ButtonKind.Normal,
-        )
-        Button(stringResource(R.string.canvas_button, sizeText(project.canvas)), onChooseCanvas)
-        project.clipAt(model.frame)?.let { clip ->
-            Row(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for ((fills, label) in listOf(false to R.string.fit, true to R.string.fill)) {
-                    Choice(clip.fills == fills, { model.setFills(clip.id, fills) }) { Label(stringResource(label)) }
-                }
-            }
+    ) { content() }
+}
+
+@Composable
+private fun ProjectTools(project: ProjectState, onAddVideo: () -> Unit, onChooseCanvas: () -> Unit) {
+    Button(
+        stringResource(R.string.add_video),
+        onAddVideo,
+        kind = if (project.clips.isEmpty()) ButtonKind.Main else ButtonKind.Normal,
+    )
+    Button(stringResource(R.string.canvas_button, sizeText(project.canvas)), onChooseCanvas)
+    Label(rateText(project.timebase), style = Type.small)
+}
+
+@Composable
+private fun ClipTools(model: AppModel, clip: Clip) {
+    Row(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        for ((fills, label) in listOf(false to R.string.fit, true to R.string.fill)) {
+            Choice(clip.fills == fills, { model.setFills(clip.id, fills) }) { Label(stringResource(label)) }
         }
-        Label(rateText(project.timebase), style = Type.small)
+    }
+    Button(stringResource(R.string.delete), { model.deleteSelected(closeGap = false) })
+    Button(stringResource(R.string.delete_and_close_gap), { model.deleteSelected(closeGap = true) })
+}
+
+/** A video that is already in the project can be used again without reading it again. */
+@Composable
+private fun VideoDialog(model: AppModel, project: ProjectState, onPick: () -> Unit, onDismiss: () -> Unit) {
+    Dialog(
+        stringResource(R.string.add_video),
+        onDismiss,
+        actions = {
+            Button(stringResource(R.string.cancel), onDismiss)
+            Button(
+                stringResource(R.string.from_phone),
+                {
+                    onDismiss()
+                    onPick()
+                },
+                kind = ButtonKind.Main,
+            )
+        },
+    ) {
+        Label(stringResource(R.string.videos_in_project), style = Type.small)
+        for (asset in project.assets) {
+            Button(asset.name, { model.insert(asset.id, onDismiss) }, Modifier.fillMaxWidth(), enabled = asset.hasIndex)
+        }
     }
 }
 

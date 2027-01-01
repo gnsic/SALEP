@@ -49,7 +49,7 @@ class ExactFrameTest {
     private fun project(clip: String, timebase: Timebase, canvas: Canvas = Canvas(320, 180)): SavedProject =
         ProjectStore(root).create(clip, timebase, canvas).also { project ->
             val info = VideoFile.open(Fixtures.context, Fixtures.uri(clip)).use { it.read() }
-            project.import(info.toJson(), info.index)
+            project.import(info.toJson(), info.index, 0)
         }
 
     /** The rule in section 2.4 of `ARCHITECTURE.md`, for a clip that starts at frame 0. */
@@ -185,7 +185,7 @@ class ExactFrameTest {
             val info = VideoFile.open(Fixtures.context, Fixtures.uri("cfr")).use { it.read() }
             // As if the file had changed since it was imported.
             val moved = info.index.times.map { if (it in 400_000..500_000) it + 1_000 else it }.toLongArray()
-            project.import(info.toJson(), FrameIndex(moved, info.index.keyTimes))
+            project.import(info.toJson(), FrameIndex(moved, info.index.keyTimes), 0)
             assertEquals(5, project.numberAt(5))
             assertEquals(Shown.FAILED, renderer.draw(project, project.state, 13))
             assertEquals(20, project.numberAt(20))

@@ -37,8 +37,8 @@ class NativeCoreTest {
     /** In decoding order, which differs from display order when a file has B-frames. */
     private val timestamps = longArrayOf(0, 3, 1, 2, 4, 5, 9, 7, 6, 8).map { it * 40_000 + 1_000 }.toLongArray()
 
-    private fun Long.addAsset(appendTo: Long = NativeCore.NONE): Long =
-        NativeCore.assetAdd(this, meta.encodeToByteArray(), timestamps, appendTo)
+    private fun Long.addAsset(track: Long = NativeCore.NONE, frame: Long = 0): Long =
+        NativeCore.assetAdd(this, meta.encodeToByteArray(), timestamps, track, frame)
 
     private fun Long.apply(command: String): String =
         NativeCore.apply(this, command.encodeToByteArray()).decodeToString()
@@ -130,9 +130,9 @@ class NativeCoreTest {
         assertFails("splitOutsideClip") { project.apply("""{"type":"split","clip":3,"at":5}""") }
         assertFails("unknownClip") { project.apply("""{"type":"deleteClip","clip":9}""") }
         assertFails("invalidTimestamps") {
-            NativeCore.assetAdd(project, meta.encodeToByteArray(), LongArray(0), NativeCore.NONE)
+            NativeCore.assetAdd(project, meta.encodeToByteArray(), LongArray(0), NativeCore.NONE, 0)
         }
-        assertFails("unknownTrack") { project.addAsset(appendTo = 9) }
+        assertFails("unknownTrack") { project.addAsset(track = 9) }
         assertFails("nothingToRedo") { NativeCore.redo(project) }
         assertFails("bufferTooSmall") { NativeCore.resolveVideo(project, 1, 0, LongArray(8)) }
         assertEquals("a refused call changed the project", before, project.snapshot())
@@ -186,13 +186,18 @@ class NativeCoreTest {
     @Test
     fun anImportCanGoStraightOntoTheTrack() {
         val project = create()
-        assertEquals(2, project.addAsset(appendTo = 1))
-        assertEquals(4, project.addAsset(appendTo = 1))
+        assertEquals(2, project.addAsset(track = 1))
+        assertEquals(4, project.addAsset(track = 1))
         val state = project.snapshot()
         assertTrue(state, "\"length\":20,\"revision\":2" in state)
         assertTrue(state, "{\"id\":5,\"asset\":4,\"start\":10,\"length\":10,\"sourceIn\":0," in state)
 
-        NativeCore.undo(project)
+        // In a gap, the clip starts at the given frame and stops at the next clip.
+        project.apply("""{"type":"deleteClip","clip":3}""")
+        assertEquals(6, project.addAsset(track = 1, frame = 4))
+        assertTrue("{\"id\":7,\"asset\":6,\"start\":4,\"length\":6,\"sourceIn\":0," in project.snapshot())
+
+        repeat(3) { NativeCore.undo(project) }
         val undone = NativeCore.undo(project).decodeToString()
         assertTrue(undone, "\"canUndo\":false" in undone)
     }
@@ -261,6 +266,67 @@ class NativeCoreTest {
         // A clip does not snap to itself.
         assertEquals(6, NativeCore.snap(project, 6, 0, none, 2, 3))
         assertFails("frameOutOfRange") { NativeCore.snap(project, 6, 0, none, -1, none) }
+    }
+
+    @Test
+    fun dragsLandWhereTheCommandWorks() {
+        val project = edited()
+        project.apply("""{"type":"insertClip","track":1,"asset":2,"start":12,"length":4,"sourceIn":0}""")
+        val none = NativeCore.NONE
+        val out = LongArray(NativeCore.SPAN_VALUES)
+
+        // Clip 3 is on frames 5 to 9 and skips 2. The next clip starts at 12.
+        fun drag(grip: Int, frame: Long, playhead: Long = none, threshold: Long = 0): List<Long> =
+            listOf(NativeCore.drag(project, 3, grip, frame, playhead, threshold, out)) + out.toList()
+        assertEquals(listOf<Long>(7, 7, 5, 2), drag(NativeCore.GRIP_CLIP, 9))
+        assertEquals(listOf<Long>(3, 3, 7, 0), drag(NativeCore.GRIP_START, -4))
+        assertEquals(listOf<Long>(12, 5, 7, 2), drag(NativeCore.GRIP_END, 11, threshold = 1))
+        assertEquals(listOf<Long>(8, 5, 3, 2), drag(NativeCore.GRIP_END, 7, playhead = 8, threshold = 1))
+
+        val before = project.snapshot()
+        assertFails("unknownClip") { NativeCore.drag(project, 9, NativeCore.GRIP_CLIP, 0, none, 0, out) }
+        assertFails("invalidGrip") { NativeCore.drag(project, 3, 3, 0, none, 0, out) }
+        assertFails("bufferTooSmall") { NativeCore.drag(project, 3, 0, 0, none, 0, LongArray(2)) }
+        assertEquals("a drag changed the project", before, project.snapshot())
+        project.apply("""{"type":"trimEnd","clip":3,"to":8}""")
+    }
+
+    @Test
+    fun newClipsGoInGapsOrAtTheEnd() {
+        val project = edited()
+        val out = LongArray(NativeCore.SPAN_VALUES)
+        NativeCore.place(project, 1, 2, 1, out)
+        assertArrayEquals(longArrayOf(1, 4, 0), out)
+        NativeCore.place(project, 1, 2, 5, out)
+        assertArrayEquals(longArrayOf(10, 10, 0), out)
+        assertFails("unknownAsset") { NativeCore.place(project, 1, 9, 0, out) }
+        assertFails("bufferTooSmall") { NativeCore.place(project, 1, 2, 0, LongArray(2)) }
+    }
+
+    @Test
+    fun thumbnailsAreFound() {
+        val project = edited()
+        val out = LongArray(3 * NativeCore.THUMBNAIL_VALUES) { -7 }
+
+        // The clip starts at source frame 2, in the middle of the first group of four.
+        assertEquals(2, NativeCore.filmstrip(project, 2, 5, 5, 2, 0, 50, 3, out))
+        assertArrayEquals(longArrayOf(5, 7, 2, 81_000, 7, 10, 4, 161_000, -7, -7, -7, -7), out)
+
+        // Too small: it still says how many there are, and writes nothing.
+        val small = LongArray(7) { -7 }
+        assertEquals(5, NativeCore.filmstrip(project, 2, 5, 5, 2, 0, 50, 1, small))
+        assertArrayEquals(LongArray(7) { -7 }, small)
+
+        assertFails("unknownAsset") { NativeCore.filmstrip(project, 9, 5, 5, 2, 0, 50, 3, out) }
+        assertFails("frameOutOfRange") { NativeCore.filmstrip(project, 2, 5, 5, 2, 0, 50, 0, out) }
+    }
+
+    @Test
+    fun rulerMarksAreRound() {
+        val project = create()
+        assertEquals(5, NativeCore.rulerStep(project, 2))
+        assertEquals(125, NativeCore.rulerStep(project, 60))
+        assertFails("frameOutOfRange") { NativeCore.rulerStep(project, 0) }
     }
 
     @Test

@@ -39,7 +39,14 @@
     <string name="preview">Preview</string>
     <string name="previous_frame">Previous frame</string>
     <string name="next_frame">Next frame</string>
-    <string name="position">Position</string>
+    <string name="videos_in_project">Videos in this project</string>
+    <string name="from_phone">Choose from phone</string>
+    <string name="timeline">Timeline</string>
+    <string name="clip">Clip %1$d, %2$s</string>
+    <string name="clip_start">Start of clip</string>
+    <string name="clip_end">End of clip</string>
+    <string name="split">Split</string>
+    <string name="delete_and_close_gap">Delete and close gap</string>
     <string name="fit">Fit</string>
     <string name="fill">Fill</string>
     <string name="video_missing">This video can\'t be found. It may have been moved, changed or deleted.</string>

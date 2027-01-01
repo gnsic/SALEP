@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Uses an installed APK like a person would, and kills it to prove that edits survive.
 
-It also imports a test clip with the system's file picker, and reads the number of the frame
-from the pixels on the screen.
+It also imports a test clip with the system's file picker, makes every kind of edit on the
+timeline, and reads the number of the frame from the pixels on the screen.
 
 Needs one connected device or emulator, and only Python's standard library.
 Usage: scripts/smoke-test.py <apk> [folder for screenshots]
@@ -123,6 +123,8 @@ def add_video(name):
     """Chooses a clip in the system's file picker, which remembers the last folder."""
     file = f"salep-{name}.mp4"
     tap("Add video")
+    if wait_for_one("Choose from phone", file, "Show roots") == "Choose from phone":
+        tap("Choose from phone")
     if wait_for_one(file, "Show roots") != file:
         tap("Show roots")
         tap("Downloads")
@@ -158,6 +160,37 @@ def preset_size(label, screen):
 def tap(name):
     left, top, right, bottom = bounds(find(name, wait(name)))
     shell(f"input tap {(left + right) // 2} {(top + bottom) // 2}")
+
+
+def timecode(screen):
+    """The frame that the playhead is at. The test projects have 30 frames for every second."""
+    code = next(t for t in (n.get("text") for n in screen) if re.fullmatch(r"\d\d(:\d\d){3}", t))
+    hours, minutes, seconds, frames = (int(part) for part in code.split(":"))
+    return ((hours * 60 + minutes) * 60 + seconds) * 30 + frames
+
+
+def clips(screen=None):
+    """Where the clips are on the screen, from left to right."""
+    found = [n for n in screen or nodes() if re.match(r"Clip \d+, ", n.get("content-desc", ""))]
+    return [bounds(n) for n in found]
+
+
+def wait_for_clips(what, is_right):
+    deadline = time.monotonic() + TIMEOUT
+    while time.monotonic() < deadline:
+        seen = clips()
+        if is_right(seen):
+            print("ok:", what, seen)
+            return seen
+        time.sleep(0.5)
+    raise SystemExit(f"FAIL: {what}: the clips are at {seen}")
+
+
+def drag(name, across, hold=False):
+    """Drags something sideways. With hold, it is picked up first."""
+    left, top, right, bottom = bounds(find(name, wait(name)))
+    x, y = (left + right) // 2, (top + bottom) // 2
+    shell(f"input {'draganddrop' if hold else 'swipe'} {x} {y} {x + across} {y} 1500")
 
 
 def type_into(field, text):
@@ -270,44 +303,88 @@ def main(apk, pictures):
     wait(f"{square}, 29.97 fps")
     tap("Beach trip")
     add_video("bframes")
-    wait("00:00:00:00", "Fit", gone=["Reading video"])
+    clip = "Clip 1, salep-bframes.mp4"
+    wait("00:00:00:00", clip, "Timeline", gone=["Reading video"])
     check_touch_targets("the editor with a video")
+    tap(clip)
+    wait("Fit", "Start of clip", "End of clip")
+    check_touch_targets("the editor with a selected clip")
     tap("Fill")
     tap("Undo")
     tap("Undo")
-    wait("Add video", gone=["Fit"])
+    wait("Add video", gone=["Fit", clip])
     tap("Redo")
-    wait("Fit")
+    wait(clip)
     tap(f"Canvas {square}")
     tap("16:9")
     tap("Change canvas")
-    wait("Fit", gone=["Change canvas"])
+    wait(clip, gone=["Change canvas"])
     check_picture(0)
     picture("7-video")
     tap("Next frame")
     tap("Next frame")
     wait("00:00:00:02")
     check_picture(2)
-    # The middle of the slider is somewhere in the clip. The timecode says where.
-    tap("Position")
-    screen = wait("Position", gone=["00:00:00:02"])
-    code = next(t for t in (n.get("text") for n in screen) if re.fullmatch(r"\d\d(:\d\d){3}", t))
-    seconds, frames = (int(part) for part in code.split(":")[2:])
-    check_picture(seconds * 30 + frames)
+    # Scrolling ends somewhere in the clip. The timecode says where.
+    drag("Timeline", -200)
+    at = timecode(wait("Timeline", gone=["00:00:00:02"]))
+    check_picture(at)
+
+    # Every edit on the timeline. Each is one step to undo.
+    tap("Split")
+    first, second = wait_for_clips("split", lambda c: len(c) == 2)
+    tap("Undo")
+    wait_for_clips("joined again", lambda c: len(c) == 1)
+    tap("Redo")
+    wait_for_clips("split again", lambda c: c == [first, second])
+    second_clip = "Clip 2, salep-bframes.mp4"
+    drag(second_clip, 150, hold=True)
+    wait_for_clips("moved", lambda c: c[0] == first and c[1][0] > second[0] + 50)
+    tap("Undo")
+    wait_for_clips("moved back", lambda c: c == [first, second])
+    drag("End of clip", -100)
+    wait_for_clips("trimmed the end", lambda c: c[1][0] == second[0] and c[1][2] < second[2] - 20)
+    tap("Undo")
+    wait_for_clips("the end is back", lambda c: c == [first, second])
+    drag("Start of clip", 100)
+    wait_for_clips("trimmed the start", lambda c: c[1][0] > second[0] + 20 and c[1][2] == second[2])
+    picture("8-timeline")
+    kill()
+
+    # The edits are still there, and the first clip can go without leaving a gap.
+    start()
+    tap("Beach trip")
+    wait("00:00:00:00", second_clip)
+    check_picture(0)
+    tap(clip)
+    tap("Delete")
+    wait_for_clips("deleted with a gap", lambda c: len(c) == 1)
+    tap("Undo")
+    wait(second_clip)
+    tap(clip)
+    tap("Delete and close gap")
+    wait(clip, gone=[second_clip, "Fit"])
+    tap(clip)
+    tap("Delete")
+    wait("Add video", gone=["Timeline"])
+    tap("Add video")
+    tap("salep-bframes.mp4")
+    wait("00:00:00:00", clip)
+    check_picture(0)
     kill()
 
     start()
     tap("Beach trip")
-    wait("00:00:00:00")
+    wait("00:00:00:00", clip)
     check_picture(0)
 
     # What happens to HDR depends on the phone, but it is never silent about a problem.
     refused, warned = "This phone can't play this kind of video.", "Colours may look wrong"
-    for clip in HDR:
-        add_video(clip)
+    for hdr in HDR:
+        add_video(hdr)
         ending = import_result(refused, warned)
-        picture(f"8-{clip}")
-        if clip == "hdr-8bit" and ending == refused:
+        picture(f"9-{hdr}")
+        if hdr == "hdr-8bit" and ending == refused:
             raise SystemExit("FAIL: every device can play the 8-bit HDR clip")
         if ending is not None:
             tap("Close")
@@ -323,7 +400,7 @@ def main(apk, pictures):
     tap("More actions for Harbour")
     tap("Delete")
     wait("Delete Harbour?")
-    picture("9-delete")
+    picture("10-delete")
     tap("Delete")
     wait("No projects yet")
     kill()

@@ -65,18 +65,23 @@ class VideoDecoder(context: Context, uri: Uri, private val index: FrameIndex, ev
         }
     }
 
-    /** Puts the frame at exactly [timeUs] into [texture], or throws [VideoException]. */
-    fun decode(timeUs: Long) {
-        if (timeUs == shown) return
+    /**
+     * Puts the frame at exactly [timeUs] into [texture], or throws [VideoException].
+     *
+     * It stops early and returns false when [isWanted] does. [texture] then keeps its picture.
+     */
+    fun decode(timeUs: Long, isWanted: () -> Boolean = { true }): Boolean {
+        if (timeUs == shown) return true
         try {
             // Going on is only possible forwards, and only pays if no keyframe is skipped.
             val nextInput = extractor.sampleTime
             val reached = maxOf(keyframe, nextInput)
             val goOn = decoded != NOTHING && timeUs > decoded && index.keyframeFor(timeUs) <= reached
             if (!goOn) seek(startFor(timeUs))
-            decodeUntil(timeUs)
+            if (!decodeUntil(timeUs, isWanted)) return false
             awaitPicture(timeUs)
             shown = timeUs
+            return true
         } catch (error: IllegalStateException) {
             // MediaCodec reports most failures like this.
             throw VideoException(VideoException.DECODING, "The decoder failed at $timeUs", error)
@@ -111,9 +116,10 @@ class VideoDecoder(context: Context, uri: Uri, private val index: FrameIndex, ev
         inputEnded = false
     }
 
-    private fun decodeUntil(timeUs: Long) {
+    private fun decodeUntil(timeUs: Long, isWanted: () -> Boolean): Boolean {
         if (next == NONE) readNext()
         while (true) {
+            if (!isWanted()) return false
             // Frames come out in display order, so the wanted one will not come any more.
             if (next == NONE || nextTime > timeUs) fail("There is no frame at $timeUs, only at $decoded")
             val buffer = next
@@ -126,7 +132,7 @@ class VideoDecoder(context: Context, uri: Uri, private val index: FrameIndex, ev
             readNext()
             if (!found) continue
             codec.releaseOutputBuffer(buffer, true)
-            return
+            return true
         }
     }
 

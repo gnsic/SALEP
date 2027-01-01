@@ -2,7 +2,7 @@
 
 Precise, offline Android video editor. Rust decides, Kotlin draws and decodes. Read `ARCHITECTURE.md` before changing the data model, the bridge or anything to do with time.
 
-**Status:** milestone M3, importing video and the exact preview. The timeline is M4.
+**Status:** milestone M4, the timeline. Playback with sound is M5.
 
 ## Commands
 
@@ -69,11 +69,12 @@ The app version is written once, in the root `Cargo.toml`. Gradle reads it from 
 
 ## Kotlin
 
-- No timeline maths. Turn a touch position into a frame number once, then ask Rust.
+- No timeline maths. `TimelineView` turns a touch position into a frame number once, then ask Rust.
+- While dragging, show only what `NativeCore.drag` returns. Send the command once, when the finger lifts.
 - Only `NativeCore` declares `external` functions. When one changes, update its Rust function and `app/src/sharedTest/.../NativeCoreTest.kt` in the same commit. That test runs on the desktop and on Android, so it uses no Android classes.
 - Decoding, encoding and file access never run on the main thread.
 - Save an edit before showing it. `SavedProject` does this; never edit a project any other way.
-- Build screens from `ui/kit`: `Button`, `IconButton`, `Choice`, `Field`, `Slider`, `Dialog`, `TopBar`, `Label`. No Material. Add to the kit instead of styling a control inside a screen.
+- Build screens from `ui/kit`: `Button`, `IconButton`, `Choice`, `Field`, `Dialog`, `TopBar`, `Label`. No Material. Add to the kit instead of styling a control inside a screen.
 - Everything touchable is at least 48 dp wide and high (`TouchTarget`). `smoke-test.py` checks this.
 - Keep the greys neutral. Use colour only for meaning, because a tint changes how video looks.
 - No allocation per frame during playback.

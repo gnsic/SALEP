@@ -280,7 +280,7 @@ fn an_import_onto_a_track_is_one_undo_step() {
     // 100 frames at 50 fps last 2 seconds, which is 60 frames at 29.97 fps.
     let (video, table) = media((50, 1), 100);
     let first = s
-        .add_asset(video.clone(), table.clone(), Some(track))
+        .add_asset(video.clone(), table.clone(), Some((track, 0)))
         .unwrap();
     assert_eq!(s.revision(), 1);
     let clips = &s.project().tracks[0].clips;
@@ -290,17 +290,26 @@ fn an_import_onto_a_track_is_one_undo_step() {
     );
     assert_eq!((clips[0].asset, clips[0].id.0), (first, first.0 + 1));
 
-    // The next one goes after the last clip, not into an earlier gap.
+    // With the playhead on a clip, the next one goes after the last clip.
     let clip = clips[0].id;
     s.apply(&Command::MoveClip { clip, start: 100 }).unwrap();
-    let second = s.add_asset(video, table, Some(track)).unwrap();
+    let second = s
+        .add_asset(video.clone(), table.clone(), Some((track, 100)))
+        .unwrap();
     let clips = &s.project().tracks[0].clips;
     assert_eq!(
         (clips[1].start, clips[1].length, clips[1].asset),
         (160, 60, second)
     );
+    // With the playhead in a gap it starts there, and stops at the next clip.
+    let third = s.add_asset(video, table, Some((track, 70))).unwrap();
+    let clips = &s.project().tracks[0].clips;
+    assert_eq!(
+        (clips[0].start, clips[0].length, clips[0].asset),
+        (70, 30, third)
+    );
 
-    for _ in 0..3 {
+    for _ in 0..4 {
         s.undo().unwrap();
     }
     assert!(!s.can_undo());
@@ -315,7 +324,9 @@ fn a_refused_import_changes_nothing() {
     let mut s = new_session(NTSC_30);
     let before = json(&s);
     let (video, table) = media((50, 1), 100);
-    let error = s.add_asset(video, table, Some(TrackId(9))).unwrap_err();
+    let error = s
+        .add_asset(video, table, Some((TrackId(9), 0)))
+        .unwrap_err();
     assert_eq!(error, Error::UnknownTrack(TrackId(9)));
 
     // One frame at 60 fps ends before the first sampling point at 23.976 fps.
@@ -323,7 +334,7 @@ fn a_refused_import_changes_nothing() {
     let track = only_track(&slow);
     let (video, table) = media((60, 1), 1);
     assert_eq!(
-        slow.add_asset(video, table, Some(track)),
+        slow.add_asset(video, table, Some((track, 0))),
         Err(Error::AssetTooShort)
     );
     assert_eq!((json(&s), slow.can_undo()), (before, false));
@@ -520,7 +531,7 @@ fn the_state_for_the_app() {
     );
     assert!(
         state.ends_with(
-            r#""length":0,"revision":3,"canUndo":true,"canRedo":true,"media":[{"asset":2,"length":300,"hasIndex":true}]}"#
+            r#""length":0,"revision":3,"canUndo":true,"canRedo":true,"media":[{"asset":2,"length":300,"hasIndex":true,"width":1080,"height":1920}]}"#
         ),
         "{state}"
     );
@@ -640,7 +651,7 @@ fn run(s: &mut Session, step: &Step) -> Result<(), Error> {
             let (mut asset, table) = media((25, 1), frames);
             asset.rotation = turn * 90;
             asset.audio_origin_us = audio;
-            let track = append.then(|| only_track(s));
+            let track = append.then(|| (only_track(s), s.length() / 2));
             return s.add_asset(asset, table, track).map(|_| ());
         }
         Step::Undo => return s.undo(),

@@ -2,6 +2,7 @@
 package io.github.gnsic.salep.core
 
 import android.util.AtomicFile
+import android.util.Log
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import java.io.IOException
@@ -101,8 +102,8 @@ class ProjectStoreTest {
     @Test
     fun anImportIsOneEditAndIsSavedWithItsIndex() {
         val project = create()
-        project.import(media("a.mp4"), index)
-        project.import(media("b.mp4"), index)
+        project.import(media("a.mp4"), index, 0)
+        project.import(media("b.mp4"), index, 0)
         val (first, second) = project.state.assets.map { it.id }
         assertEquals(listOf("$first.pts", "$second.pts"), indexFiles(project.number))
         assertEquals(2, reopened(project.number).assets.count { it.hasIndex })
@@ -127,7 +128,7 @@ class ProjectStoreTest {
         val project = create()
         val inTheWay = File(root, "${project.number}/index")
         inTheWay.writeText("not a folder")
-        assertThrows(IOException::class.java) { project.import(media("a.mp4"), index) }
+        assertThrows(IOException::class.java) { project.import(media("a.mp4"), index, 0) }
         assertFalse(project.isSaved)
         assertEquals("the file never mentions a missing index", 0, reopened(project.number).assets.size)
 
@@ -197,5 +198,23 @@ class ProjectStoreTest {
     fun aRefusedProjectLeavesNothingBehind() {
         assertThrows(SalepCoreException::class.java) { create(" ") }
         assertNull(root.list()?.firstOrNull())
+    }
+
+    /** Every drag ends with this, so it has to be quick. */
+    @Test
+    fun savingALongProjectIsMeasured() {
+        create().use { project ->
+            project.import(media("a.mp4"), index, 0)
+            val clip = project.state.clips.single()
+            repeat(300) { project.insert(clip.asset, project.state.length) }
+            val times = (1..20).map {
+                val last = project.state.clips.last()
+                val started = System.nanoTime()
+                project.apply(Command.drop(last.id, Grip.CLIP, last.start + 1))
+                (System.nanoTime() - started) / 1_000_000
+            }.sorted()
+            Log.i("SalepTest", "one edit of ${project.state.clips.size} clips, with saving: ${times[10]} ms, at most ${times.last()} ms")
+            assertEquals(project.state.clips, reopened(project.number).clips)
+        }
     }
 }

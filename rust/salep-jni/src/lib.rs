@@ -15,7 +15,8 @@ use jni::objects::{JByteArray, JLongArray, JObject, JString};
 use jni::sys::{jint, jlong};
 use jni::{Env, EnvUnowned};
 use salep_core::{
-    AssetId, Canvas, ClipId, Command, Error, NewAsset, Session, Timebase, TrackId, VideoFrame,
+    AssetId, Canvas, ClipId, Command, Error, Grip, NewAsset, Session, Span, Timebase, TrackId,
+    VideoFrame,
 };
 
 /// These match the constants in `NativeCore.kt`.
@@ -25,6 +26,11 @@ const VIDEO_PICTURE: jint = 1;
 const VIDEO_MISSING: jint = 2;
 const VIDEO_VALUES: usize = 9;
 const AUDIO_VALUES: usize = 4;
+const GRIP_CLIP: jint = 0;
+const GRIP_START: jint = 1;
+const GRIP_END: jint = 2;
+const SPAN_VALUES: usize = 3;
+const THUMBNAIL_VALUES: usize = 4;
 
 /// Kotlin has no unsigned types here, so a negative ID is one that does not exist.
 fn id(value: jlong) -> u64 {
@@ -57,6 +63,19 @@ fn longs(env: &Env<'_>, array: &JLongArray<'_>) -> Result<Vec<i64>, Failure> {
     let mut values = vec![0; array.len(env)?];
     array.get_region(env, 0, &mut values)?;
     Ok(values)
+}
+
+/// Fills the start of `out`, or refuses if it is too small.
+fn fill(env: &Env<'_>, out: &JLongArray<'_>, values: &[jlong]) -> Result<(), Failure> {
+    if out.len(env)? < values.len() {
+        let message = format!("the array needs {} values", values.len());
+        return Err(Failure::Bridge("bufferTooSmall", message));
+    }
+    Ok(out.set_region(env, 0, values)?)
+}
+
+fn span_values(span: Span) -> [jlong; SPAN_VALUES] {
+    [span.start, span.length, span.source_in]
 }
 
 /// Runs one edit and returns the new state.
@@ -141,14 +160,15 @@ pub extern "system" fn Java_io_github_gnsic_salep_core_NativeCore_assetAdd<'loca
     project: jlong,
     meta_json: JByteArray<'local>,
     timestamps_us: JLongArray<'local>,
-    append_to: jlong,
+    track: jlong,
+    frame: jlong,
 ) -> jlong {
     call(&mut env, |env| {
         let meta = NewAsset::from_json(&env.convert_byte_array(&meta_json)?)?;
         let timestamps = longs(env, &timestamps_us)?;
-        let append_to = optional(append_to).map(|track| TrackId(id(track)));
+        let place = optional(track).map(|track| (TrackId(id(track)), frame));
         let asset = registry::with(project, |open| {
-            Ok(open.session.add_asset(meta, timestamps, append_to)?)
+            Ok(open.session.add_asset(meta, timestamps, place)?)
         })?;
         from_id(asset.0)
     })
@@ -234,6 +254,117 @@ pub extern "system" fn Java_io_github_gnsic_salep_core_NativeCore_snap<'local>(
 }
 
 #[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)] // The Kotlin declaration decides the arguments.
+pub extern "system" fn Java_io_github_gnsic_salep_core_NativeCore_drag<'local>(
+    mut env: EnvUnowned<'local>,
+    _this: JObject<'local>,
+    project: jlong,
+    clip: jlong,
+    grip: jint,
+    frame: jlong,
+    playhead: jlong,
+    threshold: jlong,
+    out: JLongArray<'local>,
+) -> jlong {
+    call(&mut env, |env| {
+        let grip = match grip {
+            GRIP_CLIP => Grip::Clip,
+            GRIP_START => Grip::Start,
+            GRIP_END => Grip::End,
+            _ => {
+                return Err(Failure::Bridge(
+                    "invalidGrip",
+                    format!("there is no grip {grip}"),
+                ));
+            }
+        };
+        let (to, span) = registry::with(project, |open| {
+            let clip = ClipId(id(clip));
+            Ok(open
+                .session
+                .drag(clip, grip, frame, optional(playhead), threshold)?)
+        })?;
+        fill(env, &out, &span_values(span))?;
+        Ok(to)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_gnsic_salep_core_NativeCore_place<'local>(
+    mut env: EnvUnowned<'local>,
+    _this: JObject<'local>,
+    project: jlong,
+    track: jlong,
+    asset: jlong,
+    frame: jlong,
+    out: JLongArray<'local>,
+) {
+    call(&mut env, |env| {
+        let span = registry::with(project, |open| {
+            let (track, asset) = (TrackId(id(track)), AssetId(id(asset)));
+            Ok(open.session.place(track, asset, frame)?)
+        })?;
+        fill(env, &out, &span_values(span))
+    });
+}
+
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)] // The Kotlin declaration decides the arguments.
+pub extern "system" fn Java_io_github_gnsic_salep_core_NativeCore_filmstrip<'local>(
+    mut env: EnvUnowned<'local>,
+    _this: JObject<'local>,
+    project: jlong,
+    asset: jlong,
+    start: jlong,
+    length: jlong,
+    source_in: jlong,
+    from: jlong,
+    to: jlong,
+    at_least: jlong,
+    out: JLongArray<'local>,
+) -> jint {
+    call(&mut env, |env| {
+        registry::with(project, |open| {
+            let clip = Span {
+                start,
+                length,
+                source_in,
+            };
+            let thumbnails = &mut open.thumbnails;
+            let asset = AssetId(id(asset));
+            open.session
+                .filmstrip(asset, clip, from, to, at_least, thumbnails)?;
+            if thumbnails.len() * THUMBNAIL_VALUES <= out.len(env)? {
+                for (thumbnail, at) in thumbnails.iter().zip((0..).step_by(THUMBNAIL_VALUES)) {
+                    let values = [
+                        thumbnail.start,
+                        thumbnail.end,
+                        thumbnail.source_frame,
+                        thumbnail.source_us,
+                    ];
+                    out.set_region(env, at, &values)?;
+                }
+            }
+            jint::try_from(thumbnails.len()).map_err(|_| Error::FrameOutOfRange.into())
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_gnsic_salep_core_NativeCore_rulerStep<'local>(
+    mut env: EnvUnowned<'local>,
+    _this: JObject<'local>,
+    project: jlong,
+    at_least: jlong,
+) -> jlong {
+    call(&mut env, |_| {
+        registry::with(project, |open| {
+            Ok(open.session.timebase().ruler_step(at_least)?)
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_gnsic_salep_core_NativeCore_resolveVideo<'local>(
     mut env: EnvUnowned<'local>,
     _this: JObject<'local>,
@@ -274,11 +405,7 @@ pub extern "system" fn Java_io_github_gnsic_salep_core_NativeCore_resolveVideo<'
                 ],
             ),
         };
-        if out.len(env)? < VIDEO_VALUES {
-            let message = format!("the array needs {VIDEO_VALUES} values");
-            return Err(Failure::Bridge("bufferTooSmall", message));
-        }
-        out.set_region(env, 0, &values)?;
+        fill(env, &out, &values)?;
         Ok(status)
     })
 }

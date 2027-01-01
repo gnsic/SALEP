@@ -5,14 +5,15 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use salep_core::{AudioSegment, Session};
+use salep_core::{AudioSegment, Session, Thumbnail};
 
 use crate::failure::Failure;
 
-/// An open project, with a list that is reused so that playback does not allocate.
+/// An open project, with lists that are reused so that playback and scrolling do not allocate.
 pub struct Open {
     pub session: Session,
     pub segments: Vec<AudioSegment>,
+    pub thumbnails: Vec<Thumbnail>,
 }
 
 struct Registry {
@@ -35,6 +36,7 @@ pub fn add(session: Session) -> i64 {
     let open = Open {
         session,
         segments: Vec::new(),
+        thumbnails: Vec::new(),
     };
     with_registry(|registry| {
         registry.last += 1;

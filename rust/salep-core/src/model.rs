@@ -155,6 +155,15 @@ pub struct Asset {
 }
 
 impl Asset {
+    /// The width and height of the upright picture.
+    pub(crate) fn upright(&self) -> (u32, u32) {
+        if self.rotation.is_sideways() {
+            (self.height, self.width)
+        } else {
+            (self.width, self.height)
+        }
+    }
+
     /// Checks the asset and returns its usable length in project frames.
     pub(crate) fn check(&self, timebase: Timebase) -> Result<Frame, Error> {
         let sides = 1..=65_535;
