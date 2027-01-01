@@ -120,6 +120,7 @@ class VideoDecoder(context: Context, uri: Uri, private val index: FrameIndex, ev
             val found = nextTime == timeUs
             next = NONE
             decoded = nextTime
+            if (found && !waitForNext) { codec.releaseOutputBuffer(buffer, true); return } // TEMPORARY
             if (!found) codec.releaseOutputBuffer(buffer, false)
             // Android's own decoders can announce a picture before they have finished writing it.
             // They have finished once the next one comes out.
@@ -189,6 +190,7 @@ class VideoDecoder(context: Context, uri: Uri, private val index: FrameIndex, ev
     companion object {
         private const val NOTHING = Long.MIN_VALUE
         private const val NONE = -1
+        var waitForNext = true // TEMPORARY
         private const val WAIT_US = 5_000L
         private const val TIMEOUT_MS = 5_000L
 
