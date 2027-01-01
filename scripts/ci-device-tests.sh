@@ -7,6 +7,14 @@ results=app/build/outputs/androidTest-results/connected
 rm -rf "$results"
 failed=0
 
+# Android is busy for a while after it starts. A slowed-down decoder would then hardly run at all.
+for _ in $(seq 40); do
+  load="$(adb shell cat /proc/loadavg | cut -d ' ' -f 1)"
+  [ "${load%.*}" -lt 3 ] && break
+  sleep 5
+done
+echo "Load when the tests start: $load"
+
 # Android's own decoders announce some pictures before they have finished writing them. With the
 # lowest priority, that takes long enough for the tests to notice if the app does not wait.
 # shellcheck disable=SC2016
