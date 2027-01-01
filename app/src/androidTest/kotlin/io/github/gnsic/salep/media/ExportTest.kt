@@ -2,6 +2,7 @@
 package io.github.gnsic.salep.media
 
 import android.media.MediaCodec
+import android.media.MediaCodecInfo
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
@@ -195,28 +196,67 @@ class ExportTest {
         }
     }
 
+    /**
+     * Reads the pixels of the file without OpenGL. The emulators' OpenGL takes every video for BT.601,
+     * so there, a file with the wrong label can look right, and the right one wrong.
+     */
     @Test
-    fun colorsStayTheSame() {
+    fun colorsAreWhatTheFileSays() {
         project(Timebase.FPS_30, Canvas(640, 360), Fixtures.uri("cfr")).use { project ->
-            fun colors(of: SavedProject): List<List<Int>> {
-                assertEquals(Shown.PICTURE, renderer.draw(of, of.state, 45))
-                return Picture.read(renderer, of.state.canvas).cells()
-            }
-            val before = colors(project)
+            assertEquals(Shown.PICTURE, renderer.draw(project, project.state, 45))
+            val wanted = Picture.read(renderer, project.state.canvas).cells()
             export(project)
-            // The encoder's own label, and the one that Android's muxer adds in front of it.
-            fun hex(bytes: ByteArray) = bytes.joinToString("") { "%02x".format(it) }
-            VideoFile.open(context, Uri.fromFile(target)).use {
-                Log.i(TAG, "colour label in H.264: ${hex(ByteArray(it.format.getByteBuffer("csd-0")!!.remaining()).also(it.format.getByteBuffer("csd-0")!!::get))}")
-                Log.i(TAG, "colours that Android reads: ${listOf("color-standard", "color-range", "color-transfer").map { key -> it.format.getInteger(key, 0) }}")
+            val standard = VideoFile.open(context, Uri.fromFile(target)).use { it.format.getInteger(MediaFormat.KEY_COLOR_STANDARD) }
+            // How much red and blue count for the brightness.
+            val (red, blue) = if (standard == MediaFormat.COLOR_STANDARD_BT709) 0.2126 to 0.0722 else 0.299 to 0.114
+            val seen = storedCells(frame = 45).map { (y, u, v) ->
+                val light = (y - 16) * 255 / 219.0
+                val r = light + (v - 128) * 255 / 224.0 * 2 * (1 - red)
+                val b = light + (u - 128) * 255 / 224.0 * 2 * (1 - blue)
+                listOf(r, (light - red * r - blue * b) / (1 - red - blue), b).map { it.toInt().coerceIn(0, 255) }
             }
-            val file = target.readBytes()
-            val label = (0..file.size - 20).firstOrNull { String(file, it, 4, Charsets.US_ASCII) == "colr" }
-            Log.i(TAG, "colour label in MP4: ${label?.let { hex(file.copyOfRange(it, it + 15)) }}")
-            val after = exported(project).use(::colors)
-            val worst = before.indices.maxOf { cell -> (0..2).maxOf { abs(before[cell][it] - after[cell][it]) } }
-            Log.i(TAG, "colours differ by up to $worst of 255")
-            assertTrue("$before became $after", worst <= 10)
+            val worst = wanted.indices.maxOf { cell -> (0..2).maxOf { abs(wanted[cell][it] - seen[cell][it]) } }
+            Log.i(TAG, "colours: the file says standard $standard, and with that they differ by up to $worst of 255")
+            assertTrue("$wanted became $seen", worst <= 6)
+        }
+    }
+
+    /** The brightness and the two colour values in the middle of every cell, as they are in the file. */
+    private fun storedCells(frame: Int): List<List<Int>> = VideoFile.open(context, Uri.fromFile(target)).use { file ->
+        val codec = MediaCodec.createByCodecName(file.decoder)
+        try {
+            file.format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
+            codec.configure(file.format, null, null, 0)
+            codec.start()
+            val info = MediaCodec.BufferInfo()
+            var next = 0
+            var held = -1
+            while (true) {
+                val input = codec.dequeueInputBuffer(0)
+                if (input >= 0) {
+                    val size = file.extractor.readSampleData(codec.getInputBuffer(input)!!, 0)
+                    codec.queueInputBuffer(input, 0, maxOf(size, 0), file.extractor.sampleTime, if (size < 0) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0)
+                    file.extractor.advance()
+                }
+                val output = codec.dequeueOutputBuffer(info, 5_000)
+                if (output < 0) continue
+                // A picture is only finished when the next one comes.
+                if (held >= 0) break
+                if (next++ == frame) held = output else codec.releaseOutputBuffer(output, false)
+            }
+            val image = codec.getOutputImage(held)!!
+            val (width, height) = image.cropRect.let { it.width() to it.height() }
+            (0..4).flatMap { row ->
+                (0..7).map { column ->
+                    val (x, y) = (column * 2 + 1) * width / 16 to (row * 2 + 1) * height / 10
+                    image.planes.mapIndexed { at, plane ->
+                        val half = if (at == 0) 1 else 2
+                        plane.buffer.get(y / half * plane.rowStride + x / half * plane.pixelStride).toInt() and 0xFF
+                    }
+                }
+            }
+        } finally {
+            codec.release()
         }
     }
 

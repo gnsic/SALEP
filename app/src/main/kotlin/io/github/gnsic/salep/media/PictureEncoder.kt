@@ -83,7 +83,7 @@ class PictureEncoder(encoding: Encoding, timebase: Timebase, private val writer:
             format.setInteger(MediaFormat.KEY_FRAME_RATE, (timebase.num + timebase.den / 2) / timebase.den)
             // One second, so that other programs can jump quickly.
             format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-            format.setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
+            format.setInteger(MediaFormat.KEY_COLOR_STANDARD, encoding.colorStandard)
             format.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
             format.setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
             val better = MediaFormat(format)
