@@ -2,7 +2,7 @@
 
 SALEP is a precise, offline Android video editor. Rust owns every editing decision. Kotlin owns the screen and the media hardware.
 
-**Status:** milestone M6 (export). The signed release is M7.
+**Status:** milestone M7 (release preparation). v0.1.0 is not released yet.
 
 | Fixed decision | Value |
 |---|---|
@@ -374,20 +374,23 @@ Test clips cover constant and variable frame rates, B-frames, open groups in H.2
 
 **What emulators cannot show:** how late sound is on a real loudspeaker or Bluetooth headphones, and whether a phone keeps up with 4K. the emulator draws the bytes of 10-bit pictures as if they were colours, and none of its decoders converts HDR. So CI checks 10-bit clips only for exact times, and reads frame numbers from an 8-bit HDR clip. Whether 10-bit HDR looks right is part of the check on a real phone.
 
-`verify-apk.sh` checks that `lib/<abi>/libsalep_jni.so` exists for exactly the expected ABIs, is built for the right CPU, exports a symbol for every Kotlin `external`, supports 16 KB memory pages, and that the APK requests no permissions.
+`verify-apk.sh` checks that `lib/<abi>/libsalep_jni.so` exists for exactly the expected ABIs, is built for the right CPU, exports a symbol for every Kotlin `external`, supports 16 KB memory pages, that the APK has the version from `Cargo.toml`, and that it requests no permissions.
+
+The emulators can't run the arm64 release, so they test the `smoke` build. `compare-apks.sh` checks that the two APKs differ only in their native libraries.
 
 ## 9. CI and releases
 
 **`ci.yml`**, on pull requests and pushes to `main`: Rust format, lint and tests; debug and release APK builds; APK verification; emulator tests on Android 10 and on Android 17 with 16 KB memory pages. The APK is kept as a build artifact.
 
 **`release.yml`**, on tags matching `v*`:
-1. Check that the tag matches the version in `Cargo.toml`, which Gradle also uses; that the tagged commit is on `main`; and that the `release` environment really requires a reviewer.
+1. Check that the tag matches the version in `Cargo.toml`, which Gradle also uses; that the tagged commit is on `main`; that `release-notes/<tag>.md` exists; and that the `release` environment really requires a reviewer.
 2. Run everything in `ci.yml` again.
-3. Build and sign the APK and AAB, verify the signature, and generate SHA-256 checksums.
-4. **Wait for the owner's approval** on the protected `release` environment.
-5. Publish the GitHub Release.
+3. **Wait for the owner's approval** on the protected `release` environment, because the next step uses the signing key.
+4. Build and sign the APK and AAB. `collect-release.sh` verifies both signatures, checks that they have the same signer, and writes the SHA-256 checksums and the final release notes.
+5. **Wait for the owner's approval** again. The signed APK can be downloaded from the workflow run and tried on a phone first.
+6. Publish exactly those files as a GitHub Release, after checking the checksums.
 
-A release therefore needs two approvals from the owner: one before the tag is pushed and one before publishing. The signing key exists only in the owner's backup and in GitHub Secrets. Losing it means existing users can never update.
+A release therefore needs three approvals from the owner: before the tag is pushed, before signing and before publishing. The signing secrets belong to the `release` environment and not to the repository: any workflow on any branch could read repository secrets. The signing key exists only in the owner's backup and in GitHub Secrets. Losing it means existing users can never update.
 
 `versionCode` is `major * 10000 + minor * 100 + patch`, so v0.1.0 is 100.
 

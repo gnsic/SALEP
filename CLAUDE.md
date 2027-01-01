@@ -2,7 +2,7 @@
 
 Precise, offline Android video editor. Rust decides, Kotlin draws and decodes. Read `ARCHITECTURE.md` before changing the data model, the bridge or anything to do with time.
 
-**Status:** milestone M6, export. The signed release is M7.
+**Status:** milestone M7, release preparation. v0.1.0 is not released yet.
 
 ## Commands
 
@@ -47,7 +47,7 @@ Emulators need KVM. Without it, as in cloud sessions, rely on CI for `connectedD
 
 The real values live in `gradle/libs.versions.toml`, `rust-toolchain.toml`, `Cargo.toml` and the Gradle wrapper. Change a version only in its own commit, and update this table.
 
-The app version is written once, in the root `Cargo.toml`. Gradle reads it from there.
+The app version is written once, in the root `Cargo.toml`. Gradle reads it from there. Every version needs release notes in `release-notes/v<version>.md`.
 
 ## Fixed: never change these
 
@@ -109,4 +109,5 @@ Report what ran and what did not. Never skip or weaken a test to get a pass.
 - Use only official `actions/*`, pinned to a full commit hash.
 - Work on a branch and open a draft pull request. Do not push to `main`.
 - **Never push a version tag or publish a release without the owner's explicit approval for that version.** CI must be green first.
+- The signing secrets belong to the `release` environment, never to the repository. Only the `build` job of `release.yml` uses them.
 - Never print, commit or ask for signing keys or passwords. The owner adds them as GitHub Secrets.

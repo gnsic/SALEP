@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Checks that an APK really contains a working Rust library and asks for no permissions.
+# Checks that an APK really contains a working Rust library, has the version from Cargo.toml and
+# asks for no permissions.
 # Usage: scripts/verify-apk.sh <apk> [expected ABIs, separated by spaces]
 # Without a list, a debuggable APK must have arm64-v8a and x86_64, and a release arm64-v8a only.
 set -euo pipefail
@@ -25,6 +26,10 @@ trap 'rm -rf "$work"' EXIT
 
 badging="$("$tools/aapt2" dump badging "$apk")"
 same "application ID" "$app_id" "$(sed -nE "s/^package: name='([^']+)'.*/\1/p" <<< "$badging")"
+core="$(sed -nE 's/^version = "([^"]+)"$/\1/p' "$root/Cargo.toml")"
+IFS=. read -r major minor patch <<< "$core"
+same "version name" "$core" "$(sed -nE "s/^package: .* versionName='([^']+)'.*/\1/p" <<< "$badging")"
+same "version code" "$((major * 10000 + minor * 100 + patch))" "$(sed -nE "s/^package: .* versionCode='([^']+)'.*/\1/p" <<< "$badging")"
 same "minimum API" "$(version minSdk)" "$(sed -nE "s/^minSdkVersion:'([^']+)'.*/\1/p" <<< "$badging")"
 
 if [ $# -ge 2 ]; then
