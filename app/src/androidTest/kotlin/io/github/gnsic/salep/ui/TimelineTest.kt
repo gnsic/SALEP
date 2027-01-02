@@ -11,19 +11,29 @@ import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.gnsic.salep.MainActivity
 import io.github.gnsic.salep.R
+import io.github.gnsic.salep.core.Align
 import io.github.gnsic.salep.core.Canvas
 import io.github.gnsic.salep.core.Clip
+import io.github.gnsic.salep.core.Command
+import io.github.gnsic.salep.core.Font
+import io.github.gnsic.salep.core.Grip
 import io.github.gnsic.salep.core.Project
+import io.github.gnsic.salep.core.ProjectState
 import io.github.gnsic.salep.core.ProjectStore
 import io.github.gnsic.salep.core.SalepCoreException
+import io.github.gnsic.salep.core.Text
 import io.github.gnsic.salep.core.Timebase
+import io.github.gnsic.salep.core.Track
+import io.github.gnsic.salep.core.TrackKind
 import io.github.gnsic.salep.media.Fixtures
+import io.github.gnsic.salep.media.SoundFile
 import io.github.gnsic.salep.media.VideoFile
 import java.io.File
 import java.io.IOException
 import kotlin.math.abs
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -122,9 +132,11 @@ class TimelineTest {
 
     // The project on disk
 
+    private fun saved(): List<Clip>? = savedProject()?.clips
+
     /** Null while the file is being replaced. */
-    private fun saved(): List<Clip>? = try {
-        Project.open(File(root, "$number/project.json").readBytes()).use { it.state().clips }
+    private fun savedProject(): ProjectState? = try {
+        Project.open(File(root, "$number/project.json").readBytes()).use { it.state() }
     } catch (_: SalepCoreException) {
         null
     } catch (_: IOException) {
@@ -197,6 +209,22 @@ class TimelineTest {
         send(MotionEvent.ACTION_UP, 1) { it.last() }
     }
 
+    /** Tools that do not fit next to the others are further right. */
+    private fun revealTool(name: String) {
+        val tools = find("Tools")
+        for (direction in listOf(-1, 1)) repeat(3) {
+            if (onScreen(name) != null) return
+            val (x, y) = tools.exactCenterX() to tools.exactCenterY()
+            touch(listOf(x - direction * 100f.dp() to y, x + direction * 100f.dp() to y), stayMs = 100)
+            instrumentation.waitForIdleSync()
+        }
+    }
+
+    private fun tapTool(name: String) {
+        revealTool(name)
+        tap(name)
+    }
+
     private fun tap(name: String) = find(name).let { at ->
         val place = at.exactCenterX() to at.exactCenterY()
         touch(listOf(place))
@@ -265,7 +293,7 @@ class TimelineTest {
     }
 
     private fun changeRate(from: String, to: String) {
-        tap("$from fps")
+        tapTool("$from fps")
         tap(to)
         tap("Change frame rate")
     }
@@ -460,7 +488,175 @@ class TimelineTest {
         waitForClips("closing the gap") { it == listOf(second.copy(start = 0)) }
     }
 
+    // Layers
+
+    /** A text from 0 to 60 and a sound of three seconds, over and under the clip. */
+    private fun openLayers() {
+        closeActivity()
+        ProjectStore(root).open(number).use { project ->
+            val text = Text("Words", Font.SANS, 200_000, 0xFFFFFF, Align.CENTER)
+            project.apply(Command.addText(text, 0))
+            val sound = Fixtures.wav("tone.wav", ShortArray(48_000 * 6) { if (it / 100 % 2 == 0) 3_000 else -3_000 })
+            project.importToLayer(SoundFile.read(Fixtures.context, sound).toJson(), null, 0)
+            val clip = project.state.tracks.last().clips.single()
+            project.apply(Command.drop(clip.id, Grip.END, 60))
+        }
+        open()
+    }
+
+    private val layers get() = savedProject()!!.tracks
+
+    private fun waitForLayers(what: String, isRight: (List<Track>) -> Boolean): List<Track> =
+        waitFor(what) { savedProject()?.tracks?.takeIf(isRight) }
+
+    private fun checkOneStep(before: List<Track>) {
+        waitFor("Undo being possible") { true.takeIf { isEnabled("Undo") } }
+        tap("Undo")
+        waitForLayers("undoing") { it == before }
+        waitFor("nothing being left to undo") { true.takeIf { !isEnabled("Undo") } }
+    }
+
+    @Test
+    fun oneLayerNeedsNoMoreRoomThanBefore() {
+        val height = find("Timeline").height()
+        assertTrue("$height", abs(height - 96f.dp()) <= 2)
+        assertEquals("there is nothing to put in order", null, onScreen("Layers"))
+    }
+
+    @Test
+    fun layersAreRowsInTheirOrder() {
+        openLayers()
+        val (text, video, sound) = listOf(TEXT, CLIP, SOUND).map(::find)
+        assertTrue("$text, $video, $sound", text.bottom < video.top && video.bottom < sound.top)
+        for (row in listOf(text, video, sound)) assertTrue("${row.height()}", row.height() + 1 >= 48f.dp())
+        assertEquals("they start together", setOf(text.left), setOf(text.left, video.left, sound.left))
+    }
+
+    @Test
+    fun eachLayerIsEditedOnItsOwn() {
+        openLayers()
+        val before = layers
+        tap(TEXT)
+        find("Edit text")
+        dragBy(find("End of clip"), find(TEXT).width() / 2f)
+        val longer = waitForLayers("trimming the text") { it != before }
+        assertTrue("longer than five seconds need no video", longer.last().clips.single().length in 75..90)
+        assertEquals("nothing else changes", before.dropLast(1), longer.dropLast(1))
+        checkOneStep(before)
+
+        dragBy(find(SOUND), 100f.dp(), holdMs = HOLD_MS)
+        val moved = waitForLayers("moving the sound") { it != before }
+        assertTrue(moved.first().clips.single().start > 10)
+        assertEquals("nothing else changes", before.drop(1), moved.drop(1))
+        checkOneStep(before)
+    }
+
+    /** The one that is selected, and otherwise the one of the lowest video layer. */
+    @Test
+    fun splitCutsTheSelectedClip() {
+        openLayers()
+        val before = layers
+        repeat(2) { tap("Next frame") }
+        find("00:00:00:02")
+        tap(TEXT)
+        find("Edit text")
+        tap("Split")
+        val split = waitForLayers("splitting the text") { it != before }
+        assertEquals(listOf(1, 1, 2), split.map { it.clips.size })
+        assertEquals(listOf(2L, 58L), split.last().clips.map { it.length })
+        checkOneStep(before)
+        find(TEXT)
+        if (onScreen("Edit text") != null) tap(TEXT)
+        waitFor("nothing being selected") { true.takeIf { onScreen("Edit text") == null } }
+        tap("Split")
+        assertEquals(listOf(1, 2, 1), waitForLayers("splitting the video") { it != before }.map { it.clips.size })
+    }
+
+    @Test
+    fun aTextIsAddedAndChanged() {
+        val before = layers
+        tapTool("Add layer")
+        tap("Text")
+        find("Words")
+        assertFalse("there is nothing to add yet", isEnabled("Add text"))
+        tap("Serif")
+        tap("Yellow")
+        // The caption has the same name, so this looks for the field. The keyboard may cover the rest.
+        val field = Rect().also { everything().first { it.isEditable }.getBoundsInScreen(it) }
+        touch(listOf(field.exactCenterX() to field.exactCenterY()))
+        waitFor("the cursor") { true.takeIf { everything().any { it.isEditable && it.isFocused } } }
+        instrumentation.sendStringSync("hello")
+        waitFor("being able to add it") { true.takeIf { isEnabled("Add text") } }
+        tap("Add text")
+        val added = waitForLayers("adding the text") { it != before }
+        val text = added.last().clips.single().text!!
+        assertEquals("hello", text.text.lowercase())
+        assertEquals(Font.SERIF to 0xFFD54F, text.font to text.color)
+        // It is selected, so its tools are there.
+        tap("Edit text")
+        tap("Left")
+        tap("Save")
+        val changed = waitForLayers("changing the text") { it != added }
+        assertEquals(text.copy(align = Align.LEFT), changed.last().clips.single().text)
+    }
+
+    @Test
+    fun layersAreOrderedMixedAndDeleted() {
+        openLayers()
+        val before = layers
+        tapTool("Layers")
+        tap("Move Video: cfr.mp4 up")
+        waitForLayers("the video being on top") { tracks -> tracks.map { it.kind } == listOf(TrackKind.AUDIO, TrackKind.TEXT, TrackKind.VIDEO) }
+        waitFor("being at the top") { true.takeIf { !isEnabled("Move Video: cfr.mp4 up") } }
+
+        val volume = find("Volume of Sound: tone.wav")
+        touch(listOf(volume.exactCenterX() to volume.exactCenterY(), volume.left + 1f to volume.exactCenterY()), stayMs = 200)
+        waitForLayers("silence") { it.first().volume == 0 }
+        find("Volume 0%")
+
+        tap("Delete Text: Words")
+        waitForLayers("deleting the text") { tracks -> tracks.map { it.kind } == listOf(TrackKind.AUDIO, TrackKind.VIDEO) }
+        tap("Close")
+        for (step in 1..3) {
+            waitFor("Undo being possible") { true.takeIf { isEnabled("Undo") } }
+            val now = layers
+            tap("Undo")
+            waitForLayers("undoing step $step") { it != now }
+        }
+        assertEquals(before, layers)
+        waitFor("nothing being left to undo") { true.takeIf { !isEnabled("Undo") } }
+    }
+
+    @Test
+    fun fingersMoveAndScaleThePicture() {
+        openLayers()
+        val before = layers
+        val preview = find("Preview")
+        val (x, y) = preview.exactCenterX() to preview.exactCenterY()
+        // Without a selected clip there is nothing to move.
+        touch(listOf(x to y, x + 60f.dp() to y), stayMs = 100)
+        assertEquals(before, layers)
+
+        tap(TEXT)
+        find("Edit text")
+        touch(listOf(x to y, x + preview.width() / 4f to y + preview.height() / 4f), stayMs = 100)
+        val moved = waitForLayers("moving the text") { it != before }
+        val placement = moved.last().clips.single().placement
+        // The first bit of the way only shows that it is a drag.
+        assertTrue("$placement", placement.offsetX in 150_000..250_000 && placement.offsetY in 100_000..250_000)
+        assertEquals("its size stays", 1_000_000, placement.scale)
+        assertEquals("nothing else changes", before.dropLast(1), moved.dropLast(1))
+        checkOneStep(before)
+
+        touch(listOf(x - 80f.dp() to y, x - 40f.dp() to y), listOf(x + 80f.dp() to y, x + 40f.dp() to y), stayMs = 100)
+        val scale = waitForLayers("making the text smaller") { it != before }.last().clips.single().placement.scale
+        assertTrue("$scale", scale in 450_000..650_000)
+        checkOneStep(before)
+    }
+
     private companion object {
+        const val TEXT = "Text 1, Words"
+        const val SOUND = "Sound 1, tone.wav"
         val TIMECODE = Regex("(\\d\\d):(\\d\\d):(\\d\\d):(\\d\\d)")
         const val CLIP = "Clip 1, cfr.mp4"
         const val SECOND_CLIP = "Clip 2, cfr.mp4"

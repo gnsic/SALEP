@@ -59,7 +59,7 @@ object ImageFile {
         } catch (error: SecurityException) {
             throw VideoException(VideoException.UNREADABLE, "No access to $uri", error)
         } catch (error: OutOfMemoryError) {
-            throw VideoException(VideoException.UNSUPPORTED, "No memory for $uri", error)
+            throw VideoException(VideoException.UNSUPPORTED_FILE, "No memory for $uri", error)
         }
     }
 }

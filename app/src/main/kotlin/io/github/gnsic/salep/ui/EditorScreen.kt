@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.gnsic.salep.ui
 
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -21,14 +22,19 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.keepScreenOn
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -38,6 +44,8 @@ import io.github.gnsic.salep.core.Canvas
 import io.github.gnsic.salep.core.Clip
 import io.github.gnsic.salep.core.ProjectState
 import io.github.gnsic.salep.core.Timebase
+import io.github.gnsic.salep.core.Track
+import io.github.gnsic.salep.core.TrackKind
 import io.github.gnsic.salep.media.Shown
 import io.github.gnsic.salep.ui.kit.Button
 import io.github.gnsic.salep.ui.kit.ButtonKind
@@ -51,20 +59,34 @@ import io.github.gnsic.salep.ui.kit.Palette
 import io.github.gnsic.salep.ui.kit.TopBar
 import io.github.gnsic.salep.ui.kit.Type
 
+/** The window that is open above the editor. */
+private enum class Window { NONE, CANVAS, RATE, VIDEO, ADD_LAYER, LAYERS, VOLUME, NEW_TEXT, TEXT }
+
+/** Returns what opens the system's file picker. */
+@Composable
+private fun rememberPicker(vararg types: String, onPick: (Uri) -> Unit): () -> Unit {
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { if (it != null) onPick(it) }
+    return { picker.launch(arrayOf(*types)) }
+}
+
 @Composable
 fun EditorScreen(model: AppModel, project: ProjectState, isSaved: Boolean, presets: List<CanvasPreset>) {
-    var choosingCanvas by rememberSaveable { mutableStateOf(false) }
-    var choosingRate by rememberSaveable { mutableStateOf(false) }
-    var choosingVideo by rememberSaveable { mutableStateOf(false) }
-    val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) model.import(uri)
-    }
-    val pickVideo = { videoPicker.launch(arrayOf("video/*")) }
+    var window by rememberSaveable { mutableStateOf(Window.NONE) }
+    val pickVideo = rememberPicker("video/*") { model.import(it, TrackKind.VIDEO, onLayer = false) }
+    val pickLayer = mapOf(
+        TrackKind.VIDEO to rememberPicker("video/*") { model.import(it, TrackKind.VIDEO, onLayer = true) },
+        TrackKind.IMAGE to rememberPicker("image/*") { model.import(it, TrackKind.IMAGE, onLayer = true) },
+        // Android does not count every Ogg file as sound.
+        TrackKind.AUDIO to rememberPicker("audio/*", "application/ogg") { model.import(it, TrackKind.AUDIO, onLayer = true) },
+    )
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("video/mp4")) { uri ->
         if (uri != null) model.export(uri)
     }
     BackHandler { model.leaveEditor() }
     if (model.isPlaying) LaunchedEffect(model) { while (true) withFrameNanos { model.followPlayback() } }
+
+    val track = project.trackOf(model.selected)
+    val clip = project.clip(model.selected)
 
     // Nobody touches the screen while watching or waiting.
     Column(if (model.isPlaying || model.export is Export.Running) Modifier.fillMaxSize().keepScreenOn() else Modifier.fillMaxSize()) {
@@ -88,32 +110,32 @@ fun EditorScreen(model: AppModel, project: ProjectState, isSaved: Boolean, prese
             FrameControls(model, project)
             Timeline(model, project)
         }
-        val clip = project.clips.firstOrNull { it.id == model.selected }
-        Tools {
-            if (clip != null) {
-                ClipTools(model, clip)
-            } else {
-                // Without any videos there is nothing to choose between.
-                ProjectTools(
-                    project,
-                    onAddVideo = { if (project.assets.isEmpty()) pickVideo() else choosingVideo = true },
-                    onChooseCanvas = { choosingCanvas = true },
-                    onChooseRate = { choosingRate = true },
-                )
+        // Otherwise the tools of a clip could start in the middle.
+        key(track?.kind) {
+            Tools {
+                if (clip != null && track != null) ClipTools(model, track, clip) { window = it } else ProjectTools(project) {
+                    // Without any videos there is nothing to choose between.
+                    if (it == Window.VIDEO && project.assets.none { asset -> asset.kind == TrackKind.VIDEO }) pickVideo() else window = it
+                }
             }
         }
     }
 
     val problem = model.problem
     val dismiss = {
-        choosingCanvas = false
-        choosingRate = false
+        window = Window.NONE
         model.clearProblem()
     }
     when {
-        choosingCanvas -> CanvasDialog(model, project.canvas, presets, dismiss)
-        choosingRate -> RateDialog(model, project.timebase, dismiss)
-        choosingVideo -> VideoDialog(model, project, pickVideo) { choosingVideo = false }
+        window == Window.CANVAS -> CanvasDialog(model, project.canvas, presets, dismiss)
+        window == Window.RATE -> RateDialog(model, project.timebase, dismiss)
+        window == Window.VIDEO -> VideoDialog(model, project, pickVideo) { window = Window.NONE }
+        window == Window.ADD_LAYER ->
+            AddLayerDialog(model, project, { pickLayer.getValue(it)() }, onText = { window = Window.NEW_TEXT }, dismiss)
+        window == Window.LAYERS -> LayersDialog(model, project, dismiss)
+        window == Window.VOLUME && track != null -> VolumeDialog(model, project, track, dismiss)
+        window == Window.NEW_TEXT -> TextDialog(model, null, dismiss)
+        window == Window.TEXT && clip?.text != null -> TextDialog(model, clip, dismiss)
         model.importProgress != null -> ImportDialog(model)
         model.export != null -> ExportDialog(model)
         model.hasWrongColors -> ColorsDialog(model)
@@ -173,12 +195,14 @@ private fun LeaveDialog(model: AppModel) {
 @Composable
 private fun PreviewArea(model: AppModel, canvas: Canvas, modifier: Modifier) {
     val description = stringResource(R.string.preview)
+    var width by remember { mutableIntStateOf(0) }
     Box(modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
         Box(
             Modifier
                 .aspectRatio(canvas.width.toFloat() / canvas.height)
                 .border(1.dp, Palette.line)
                 .padding(1.dp)
+                .onSizeChanged { width = it.width }
                 .semantics { contentDescription = description },
         ) {
             // Without the clip, Android 10 also clears everything around the surface.
@@ -189,13 +213,21 @@ private fun PreviewArea(model: AppModel, canvas: Canvas, modifier: Modifier) {
                     surface.onDestroyed { model.detachPreview() }
                 }
             }
+            PictureOutline(model, canvas, Modifier.matchParentSize())
         }
+        // Fingers can also start beside a picture that fills the canvas.
+        Box(Modifier.matchParentSize().pointerInput(model, canvas) { movePicture(model, canvas) { width } })
         val message = when (model.shown) {
             Shown.MISSING -> R.string.video_missing
             Shown.FAILED -> R.string.video_failed
             Shown.PICTURE, Shown.GAP -> if (model.isMissingSound) R.string.sound_failed else null
         }
-        if (message != null) ErrorText(stringResource(message), Modifier.background(Palette.panel).padding(12.dp))
+        if (message != null) {
+            ErrorText(stringResource(message), Modifier.background(Palette.panel).padding(12.dp))
+        } else if (model.isPlaying && model.isSlow) {
+            val place = Modifier.align(Alignment.BottomCenter).background(Palette.panel).padding(12.dp)
+            Label(stringResource(R.string.preview_slow), place, Type.small)
+        }
     }
 }
 
@@ -211,42 +243,49 @@ private fun FrameControls(model: AppModel, project: ProjectState) {
         }
         IconButton(Icons.NextFrame, stringResource(R.string.next_frame), { model.seek(frame + 1) }, frame < project.length - 1)
         Label(model.timecode, Modifier.weight(1f).padding(horizontal = 8.dp), maxLines = 1)
-        // At the first frame of a clip there is a cut already.
-        val canSplit = project.clipAt(frame)?.let { it.start < frame } == true
-        Button(stringResource(R.string.split), model::split, enabled = canSplit)
+        Button(stringResource(R.string.split), model::split, enabled = model.clipToSplit() != null)
     }
 }
 
 /** Always one row. If it grew when a clip is selected, the clip would move away under the finger. */
 @Composable
 private fun Tools(content: @Composable () -> Unit) {
+    val description = stringResource(R.string.tools)
     Row(
-        Modifier.fillMaxWidth().background(Palette.panel).horizontalScroll(rememberScrollState()).padding(12.dp),
+        Modifier.fillMaxWidth().semantics { contentDescription = description }.background(Palette.panel).horizontalScroll(rememberScrollState()).padding(12.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) { content() }
 }
 
 @Composable
-private fun ProjectTools(project: ProjectState, onAddVideo: () -> Unit, onChooseCanvas: () -> Unit, onChooseRate: () -> Unit) {
+private fun ProjectTools(project: ProjectState, open: (Window) -> Unit) {
     Button(
         stringResource(R.string.add_video),
-        onAddVideo,
-        kind = if (project.clips.isEmpty()) ButtonKind.Main else ButtonKind.Normal,
+        { open(Window.VIDEO) },
+        kind = if (project.length == 0L) ButtonKind.Main else ButtonKind.Normal,
     )
-    Button(stringResource(R.string.canvas_button, sizeText(project.canvas)), onChooseCanvas)
-    Button(rateText(project.timebase), onChooseRate)
+    Button(stringResource(R.string.add_layer), { open(Window.ADD_LAYER) })
+    if (project.tracks.count { it.clips.isNotEmpty() } > 1) Button(stringResource(R.string.layers), { open(Window.LAYERS) })
+    Button(stringResource(R.string.canvas_button, sizeText(project.canvas)), { open(Window.CANVAS) })
+    Button(rateText(project.timebase), { open(Window.RATE) })
 }
 
 @Composable
-private fun ClipTools(model: AppModel, clip: Clip) {
-    Row(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        for ((fills, label) in listOf(false to R.string.fit, true to R.string.fill)) {
-            Choice(clip.fills == fills, { model.setFills(clip.id, fills) }) { Label(stringResource(label)) }
+private fun ClipTools(model: AppModel, track: Track, clip: Clip, open: (Window) -> Unit) {
+    if (track.kind == TrackKind.TEXT) {
+        Button(stringResource(R.string.edit_text), { open(Window.TEXT) })
+    } else if (track.kind != TrackKind.AUDIO) {
+        // These also put a picture back in the middle that has been moved.
+        Row(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for ((fills, label) in listOf(false to R.string.fit, true to R.string.fill)) {
+                Choice(clip.fills == fills, { model.setFills(clip.id, fills) }) { Label(stringResource(label)) }
+            }
         }
     }
     Button(stringResource(R.string.delete), { model.deleteSelected(closeGap = false) })
     Button(stringResource(R.string.delete_and_close_gap), { model.deleteSelected(closeGap = true) })
+    if (track.kind.hasSound) Button(stringResource(R.string.volume, track.volume), { open(Window.VOLUME) })
 }
 
 /** A video that is already in the project can be used again without reading it again. */
@@ -268,7 +307,7 @@ private fun VideoDialog(model: AppModel, project: ProjectState, onPick: () -> Un
         },
     ) {
         Label(stringResource(R.string.videos_in_project), style = Type.small)
-        for (asset in project.assets) {
+        for (asset in project.assets.filter { it.kind == TrackKind.VIDEO }) {
             Button(asset.name, { model.insert(asset.id, onDismiss) }, Modifier.fillMaxWidth(), enabled = asset.hasIndex)
         }
     }
@@ -276,13 +315,14 @@ private fun VideoDialog(model: AppModel, project: ProjectState, onPick: () -> Un
 
 @Composable
 private fun ImportDialog(model: AppModel) {
+    val isVideo = model.importKind == TrackKind.VIDEO
     Dialog(
-        stringResource(R.string.reading_video),
+        stringResource(if (isVideo) R.string.reading_video else R.string.reading_file),
         model::cancelImport,
         actions = { Button(stringResource(R.string.cancel), model::cancelImport) },
     ) {
         val percent = ((model.importProgress ?: 0f) * 100).toInt()
-        Label(stringResource(R.string.reading_explanation, percent))
+        Label(if (isVideo) stringResource(R.string.reading_explanation, percent) else stringResource(R.string.reading_file_explanation))
     }
 }
 

@@ -201,14 +201,15 @@ class Stills(private val context: Context) : Closeable {
 
         /** Three photos as large as they can be. */
         const val MOST_BYTES = 256L * 1024 * 1024
-
-        fun typeface(font: Font): Typeface = when (font) {
-            Font.SANS -> Typeface.SANS_SERIF
-            Font.BOLD -> Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-            Font.SERIF -> Typeface.SERIF
-            Font.MONO -> Typeface.MONOSPACE
-            Font.CONDENSED -> Typeface.create("sans-serif-condensed", Typeface.NORMAL)
-            Font.CURSIVE -> Typeface.create("cursive", Typeface.NORMAL)
-        }
     }
+}
+
+/** Every phone has all of these, but makers can use their own letters for them. */
+internal fun typeface(font: Font): Typeface = when (font) {
+    Font.SANS -> Typeface.SANS_SERIF
+    Font.BOLD -> Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+    Font.SERIF -> Typeface.SERIF
+    Font.MONO -> Typeface.MONOSPACE
+    Font.CONDENSED -> Typeface.create("sans-serif-condensed", Typeface.NORMAL)
+    Font.CURSIVE -> Typeface.create("cursive", Typeface.NORMAL)
 }

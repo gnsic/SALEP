@@ -9,6 +9,7 @@ import androidx.compose.animation.splineBasedDecay
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Spacer
@@ -34,10 +35,14 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.AwaitPointerEventScope
@@ -74,7 +79,9 @@ import io.github.gnsic.salep.core.Clip
 import io.github.gnsic.salep.core.Grip
 import io.github.gnsic.salep.core.ProjectState
 import io.github.gnsic.salep.core.Thumbnail
+import io.github.gnsic.salep.core.TrackKind
 import io.github.gnsic.salep.media.Filmstrip
+import io.github.gnsic.salep.ui.kit.Icons
 import io.github.gnsic.salep.ui.kit.Palette
 import io.github.gnsic.salep.ui.kit.TouchTarget
 import io.github.gnsic.salep.ui.kit.Type
@@ -87,6 +94,13 @@ import kotlinx.coroutines.launch
 
 private val RulerHeight = 24.dp
 private val ClipHeight = 56.dp
+
+/** Rows without thumbnails, and the space between two rows. */
+private val LowHeight = TouchTarget
+private val RowGap = 4.dp
+
+/** Three layers with video. The preview needs the rest of the screen. */
+private val MostHeight = ClipHeight * 3 + RowGap * 2
 private val Margin = 8.dp
 private val HandleWidth = 16.dp
 
@@ -104,10 +118,11 @@ private val EdgeWidth = 48.dp
 private val EdgeSpeed = 800.dp
 
 /**
- * The clips of the project, with their filmstrips. The playhead stays in the middle.
+ * The clips of the project, with a row for each layer. The playhead stays in the middle.
  *
  * Dragging scrolls, two fingers zoom, and a tap selects a clip. A selected clip has a handle at each
- * end that trims it. Holding a clip picks it up to move it.
+ * end that trims it. Holding a clip picks it up to move it. With more than three rows, dragging up and
+ * down shows the others.
  */
 @Composable
 fun Timeline(model: AppModel, project: ProjectState) {
@@ -117,10 +132,20 @@ fun Timeline(model: AppModel, project: ProjectState) {
     val haptics = LocalHapticFeedback.current
     val gestures = remember(model, view) { TimelineGestures(model, view, density, scope, haptics) }
     val state by rememberUpdatedState(project)
+    val rows = remember(project.tracks, density) {
+        with(density) { TimelineRows(project.tracks, LowHeight.toPx(), ClipHeight.toPx(), RowGap.toPx(), MostHeight.toPx()) }
+    }
     gestures.project = project
+    gestures.rows = rows
 
     LaunchedEffect(view.width, project.length) {
-        if (view.width > 0 && view.pixelsPerFrame == 0f) view.fit(project.length, gestures.widestFrame())
+        if (view.width > 0 && view.pixelsPerFrame == 0f) {
+            view.fit(project.length, gestures.widestFrame())
+            view.scroll = rows.reveal(project.track, view.scroll)
+        }
+    }
+    LaunchedEffect(model.selected, rows) {
+        rows.rowOf(model.selected)?.let { view.scroll = rows.reveal(it.track.id, view.scroll) }
     }
     LaunchedEffect(project.timebase) { view.countIn(project.timebase, gestures.widestFrame()) }
     // Buttons and edits move the playhead too. A finger moves the view itself.
@@ -135,7 +160,7 @@ fun Timeline(model: AppModel, project: ProjectState) {
     }
     LaunchedEffect(model, height) {
         snapshotFlow { strip }.collect { all ->
-            val (visible, near) = all.partition { view.xOf(it.end) > 0 && view.xOf(it.start) < view.width }
+            val (visible, near) = all.flatMap { it.thumbnails }.partition { view.xOf(it.end) > 0 && view.xOf(it.start) < view.width }
             model.wantThumbnails(visible + near, height)
         }
     }
@@ -144,7 +169,7 @@ fun Timeline(model: AppModel, project: ProjectState) {
     Box(
         Modifier
             .fillMaxWidth()
-            .height(RulerHeight + ClipHeight + Margin * 2)
+            .height(RulerHeight + Margin * 2 + with(density) { rows.visibleHeight.toDp() })
             .clipToBounds()
             // Otherwise, a drag that starts at a side would go back to the list of projects.
             .systemGestureExclusion()
@@ -160,19 +185,28 @@ fun Timeline(model: AppModel, project: ProjectState) {
             }
             .pointerInput(gestures) { gestures.listen(this) },
     ) {
-        TimelinePicture(model, view, project, height) { strip }
-        ClipNodes(model, view, project)
+        TimelinePicture(model, view, project, rows, height) { strip }
+        ClipNodes(model, view, project, rows)
     }
 }
 
+/** The thumbnails of one layer. */
+private class Strip(val track: Long, val thumbnails: List<Thumbnail>)
+
 /** All thumbnails on the screen, and half a screen further on both sides. */
-private fun thumbnailsIn(model: AppModel, view: TimelineView, project: ProjectState, height: Int): List<Thumbnail> {
+private fun thumbnailsIn(model: AppModel, view: TimelineView, project: ProjectState, height: Int): List<Strip> {
     if (view.pixelsPerFrame == 0f) return emptyList()
     val from = maxOf(view.frameAt(-view.width / 2f), 0)
     val to = view.frameAt(view.width * 1.5f) + 1
-    return project.clips.map { shown(model, it) }.filter { it.start < to && it.end > from }.flatMap { clip ->
-        val asset = project.assets.first { it.id == clip.asset }
-        model.thumbnails(clip, from, to, view.framesToCover(Filmstrip.widthFor(asset, height).toFloat()))
+    return project.tracks.filter { it.kind == TrackKind.VIDEO }.map { track ->
+        val clips = track.clips.map { shown(model, it) }.filter { it.start < to && it.end > from }
+        Strip(
+            track.id,
+            clips.flatMap { clip ->
+                val asset = project.assets.first { it.id == clip.asset }
+                model.thumbnails(clip, from, to, view.framesToCover(Filmstrip.widthFor(asset, height).toFloat()))
+            },
+        )
     }
 }
 
@@ -184,23 +218,37 @@ private fun TimelinePicture(
     model: AppModel,
     view: TimelineView,
     project: ProjectState,
+    rows: TimelineRows,
     height: Int,
-    strip: () -> List<Thumbnail>,
+    strip: () -> List<Strip>,
 ) {
     val text = rememberTextMeasurer(cacheSize = 32)
+    val icons = mapOf(
+        TrackKind.IMAGE to rememberVectorPainter(Icons.Image),
+        TrackKind.AUDIO to rememberVectorPainter(Icons.Sound),
+        TrackKind.TEXT to rememberVectorPainter(Icons.Text),
+    )
     Canvas(Modifier.fillMaxSize()) {
         if (view.pixelsPerFrame == 0f) return@Canvas
         drawRuler(model, view, text)
-        val top = (RulerHeight + Margin).toPx()
-        val clips = project.clips.map { shown(model, it) }
-        for (clip in clips) drawClip(view, clip, top)
-        // Reading this draws the picture again when a thumbnail is ready.
-        if (model.newThumbnails >= 0) {
-            for (thumbnail in strip()) {
-                model.thumbnail(thumbnail, height)?.let { drawThumbnail(view, thumbnail, it, top) }
+        clipRect(top = RulerHeight.toPx()) {
+            for (row in rows.all) {
+                val top = topOf(row, rows, view)
+                if (top > size.height || top + row.height < RulerHeight.toPx()) continue
+                val clips = row.track.clips.map { shown(model, it) }
+                for (clip in clips) drawClip(view, clip, top, row.height)
+                val icon = icons[row.track.kind]
+                if (icon != null) {
+                    for (clip in clips) drawName(view, clip, top, row.height, icon, text, project.nameOf(clip))
+                } else if (model.newThumbnails >= 0) {
+                    // Reading this draws the picture again when a thumbnail is ready.
+                    for (thumbnail in strip().firstOrNull { it.track == row.track.id }?.thumbnails.orEmpty()) {
+                        model.thumbnail(thumbnail, height)?.let { drawThumbnail(view, thumbnail, it, top) }
+                    }
+                }
+                clips.firstOrNull { it.id == model.selected }?.let { drawSelection(view, it, top, row.height) }
             }
         }
-        clips.firstOrNull { it.id == model.selected }?.let { drawSelection(view, it, top) }
         drawPlayhead(view.xOf(model.frame))
         model.drag?.let { drawTimecode(text, model.timecodeAt(it.landing.to), view.xOf(it.landing.to)) }
     }
@@ -217,10 +265,37 @@ private fun DrawScope.drawRuler(model: AppModel, view: TimelineView, text: TextM
     }
 }
 
-private fun DrawScope.drawClip(view: TimelineView, clip: Clip, top: Float) {
+/** Where a row starts on the screen now. */
+private fun Density.topOf(row: TimelineRows.Row, rows: TimelineRows, view: TimelineView): Float =
+    (RulerHeight + Margin).toPx() + row.top - view.scroll.coerceIn(0f, rows.mostScroll)
+
+private fun DrawScope.drawClip(view: TimelineView, clip: Clip, top: Float, height: Float) {
     val left = maxOf(view.xOf(clip.start), 0f)
     val right = minOf(view.xOf(clip.end) - 1.dp.toPx(), size.width)
-    if (left < right) drawRect(Palette.control, Offset(left, top), Size(right - left, ClipHeight.toPx()))
+    if (left < right) drawRect(Palette.control, Offset(left, top), Size(right - left, height))
+}
+
+/** What is in a clip without thumbnails. It stays visible while a part of the clip is. */
+private fun DrawScope.drawName(
+    view: TimelineView,
+    clip: Clip,
+    top: Float,
+    height: Float,
+    icon: Painter,
+    text: TextMeasurer,
+    name: String,
+) {
+    val left = maxOf(view.xOf(clip.start), 0f)
+    val right = minOf(view.xOf(clip.end) - 1.dp.toPx(), size.width)
+    if (left >= right) return
+    val (side, space) = 20.dp.toPx() to 8.dp.toPx()
+    val label = text.measure(name, Type.small.copy(color = Palette.text), softWrap = false, maxLines = 1)
+    clipRect(left, top, right, top + height) {
+        translate(left + space, top + (height - side) / 2) {
+            with(icon) { draw(Size(side, side), colorFilter = ColorFilter.tint(Palette.text)) }
+        }
+        drawText(label, topLeft = Offset(left + side + space * 2, top + (height - label.size.height) / 2))
+    }
 }
 
 /**
@@ -249,14 +324,14 @@ private fun DrawScope.drawThumbnail(view: TimelineView, thumbnail: Thumbnail, pi
 }
 
 /** An outline, and a handle on each side. They are outside the clip, so they hide no frame. */
-private fun DrawScope.drawSelection(view: TimelineView, clip: Clip, top: Float) {
+private fun DrawScope.drawSelection(view: TimelineView, clip: Clip, top: Float, height: Float) {
     val (left, right) = view.xOf(clip.start) to view.xOf(clip.end)
-    val (bottom, line, wide) = Triple(top + ClipHeight.toPx(), 2.dp.toPx(), HandleWidth.toPx())
+    val (bottom, line, wide) = Triple(top + height, 2.dp.toPx(), HandleWidth.toPx())
     val (from, to) = maxOf(left, -line) to minOf(right, size.width + line)
     for (y in listOf(top, bottom)) drawLine(Palette.text, Offset(from, y), Offset(to, y), line)
     for (x in listOf(left - wide, right)) {
         drawRoundRect(
-            Palette.text, Offset(x, top - line / 2), Size(wide, ClipHeight.toPx() + line), CornerRadius(4.dp.toPx()),
+            Palette.text, Offset(x, top - line / 2), Size(wide, height + line), CornerRadius(4.dp.toPx()),
         )
         val (middle, length) = x + wide / 2 to 8.dp.toPx()
         val y = (top + bottom) / 2
@@ -283,17 +358,30 @@ private fun DrawScope.drawTimecode(text: TextMeasurer, timecode: String, x: Floa
 
 /** Tells screen readers where the clips and handles are, because they cannot see a drawing. */
 @Composable
-private fun ClipNodes(model: AppModel, view: TimelineView, project: ProjectState) {
-    val visible by remember(model, view, project) {
+private fun ClipNodes(model: AppModel, view: TimelineView, project: ProjectState, rows: TimelineRows) {
+    for (row in rows.all) key(row.track.id) { RowNodes(model, view, project, rows, row) }
+}
+
+@Composable
+private fun RowNodes(model: AppModel, view: TimelineView, project: ProjectState, rows: TimelineRows, row: TimelineRows.Row) {
+    val density = LocalDensity.current
+    val visible by remember(model, view, rows, row, density) {
         derivedStateOf {
-            project.clips.withIndex().filter { (_, clip) ->
+            val top = with(density) { topOf(row, rows, view) - (RulerHeight + Margin).toPx() }
+            if (top + row.height <= 0 || top >= rows.visibleHeight) return@derivedStateOf emptyList()
+            row.track.clips.withIndex().filter { (_, clip) ->
                 view.pixelsPerFrame > 0 && shown(model, clip).let { view.xOf(it.end) > 0 && view.xOf(it.start) < view.width }
             }
         }
     }
+    fun Modifier.clipNode(sides: Density.() -> Pair<Float, Float>) = clipNode(view, rows, row, sides)
     for ((index, clip) in visible) {
         key(clip.id) {
-            val name = stringResource(R.string.clip, index + 1, project.assets.first { it.id == clip.asset }.name)
+            val name = if (row.track.id == project.track) {
+                stringResource(R.string.clip, index + 1, project.nameOf(clip))
+            } else {
+                stringResource(R.string.layer_clip, kindName(row.track.kind), index + 1, project.nameOf(clip))
+            }
             val isSelected = clip.id == model.selected
             Spacer(
                 Modifier.clipNode {
@@ -325,13 +413,22 @@ private fun ClipNodes(model: AppModel, view: TimelineView, project: ProjectState
     }
 }
 
-/** Puts something over the clips, between two places on the screen. */
-private fun Modifier.clipNode(sides: Density.() -> Pair<Float, Float>): Modifier = layout { measurable, constraints ->
+/** Puts something over the clips of a row, between two places on the screen. */
+private fun Modifier.clipNode(
+    view: TimelineView,
+    rows: TimelineRows,
+    row: TimelineRows.Row,
+    sides: Density.() -> Pair<Float, Float>,
+): Modifier = layout { measurable, constraints ->
     val (left, right) = sides()
     val from = left.roundToInt().coerceIn(0, constraints.maxWidth)
     val to = right.roundToInt().coerceIn(from, constraints.maxWidth)
-    val node = measurable.measure(Constraints.fixed(to - from, ClipHeight.roundToPx()))
-    layout(constraints.maxWidth, constraints.maxHeight) { node.place(from, (RulerHeight + Margin).roundToPx()) }
+    // What has scrolled away is not there.
+    val first = (RulerHeight + Margin).toPx()
+    val top = topOf(row, rows, view)
+    val (visibleTop, visibleBottom) = maxOf(top, first) to minOf(top + row.height, first + rows.visibleHeight)
+    val node = measurable.measure(Constraints.fixed(to - from, maxOf(visibleBottom - visibleTop, 0f).roundToInt()))
+    layout(constraints.maxWidth, constraints.maxHeight) { node.place(from, visibleTop.roundToInt()) }
 }
 
 /** What fingers do on the timeline. */
@@ -343,6 +440,7 @@ private class TimelineGestures(
     private val haptics: HapticFeedback,
 ) : Density by density {
     lateinit var project: ProjectState
+    lateinit var rows: TimelineRows
 
     /** While this is true, the view leads and the playhead follows. Otherwise it is the other way round. */
     var isMoving by mutableStateOf(false)
@@ -354,14 +452,15 @@ private class TimelineGestures(
     private var finger = 0f
     private var held = 0f
 
-    private enum class Intent { TAP, SCROLL, ZOOM, NOTHING }
+    private enum class Intent { TAP, SCROLL, SCROLL_ROWS, ZOOM, NOTHING }
 
     suspend fun listen(input: PointerInputScope) = input.awaitEachGesture {
         val down = awaitFirstDown()
         val wasMoving = isMoving
         stop()
-        val grip = handleAt(down.position.x)
-        val clip = clipAt(down.position.x)
+        val row = rowAt(down.position.y)
+        val grip = handleAt(row, down.position.x)
+        val clip = clipAt(row, down.position.x)
         val intent = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) { intentOf(down) }
         when {
             // Also without waiting, a handle is taken by dragging it.
@@ -374,6 +473,7 @@ private class TimelineGestures(
             intent == Intent.TAP -> if (!wasMoving && (clip != null || grip == null)) {
                 model.select(clip?.id?.takeIf { it != model.selected })
             }
+            intent == Intent.SCROLL_ROWS -> scrollRows()
             intent != Intent.NOTHING -> scrollOrZoom()
         }
     }
@@ -386,8 +486,21 @@ private class TimelineGestures(
             val change = event.changes.firstOrNull { it.id == down.id } ?: return Intent.NOTHING
             if (change.isConsumed) return Intent.NOTHING
             if (change.changedToUp()) return Intent.TAP
-            if ((change.position - down.position).getDistance() > viewConfiguration.touchSlop) return Intent.SCROLL
+            val way = change.position - down.position
+            if (way.getDistance() > viewConfiguration.touchSlop) {
+                return if (rows.mostScroll > 0 && abs(way.y) > abs(way.x)) Intent.SCROLL_ROWS else Intent.SCROLL
+            }
         }
+    }
+
+    /** Shows other layers. The playhead stays where it is, also during playback. */
+    private suspend fun AwaitPointerEventScope.scrollRows() {
+        do {
+            val event = awaitPointerEvent()
+            val moved = event.calculatePan().y
+            view.scroll = (view.scroll.coerceIn(0f, rows.mostScroll) - moved).coerceIn(0f, rows.mostScroll)
+            event.changes.forEach { it.consume() }
+        } while (event.changes.any { it.pressed })
     }
 
     private suspend fun AwaitPointerEventScope.scrollOrZoom() {
@@ -518,13 +631,20 @@ private class TimelineGestures(
 
     fun widestFrame(): Float {
         val height = ClipHeight.roundToPx()
-        return maxOf(WidestFrame.toPx(), project.assets.maxOfOrNull { Filmstrip.widthFor(it, height) }?.toFloat() ?: 0f)
+        return maxOf(WidestFrame.toPx(), widestThumbnail(height))
     }
 
-    private fun selectedClip(): Clip? = project.clips.firstOrNull { it.id == model.selected }
+    private fun widestThumbnail(height: Int): Float =
+        project.assets.filter { it.kind == TrackKind.VIDEO }.maxOfOrNull { Filmstrip.widthFor(it, height) }?.toFloat() ?: 0f
 
-    private fun handleAt(x: Float): Grip? {
-        val clip = selectedClip() ?: return null
+    private fun selectedClip(): Clip? = project.clip(model.selected)
+
+    /** The row at [y], or the next one to it, so that a touch on the ruler also counts. */
+    private fun rowAt(y: Float): TimelineRows.Row? =
+        rows.nearest(minOf(y - (RulerHeight + Margin).toPx(), rows.visibleHeight) + view.scroll.coerceIn(0f, rows.mostScroll))
+
+    private fun handleAt(row: TimelineRows.Row?, x: Float): Grip? {
+        val clip = row?.track?.clips?.firstOrNull { it.id == model.selected } ?: return null
         val (start, end, wide) = Triple(view.xOf(clip.start), view.xOf(clip.end), TouchTarget.toPx())
         return when (x) {
             in start - wide..start -> Grip.START
@@ -534,7 +654,7 @@ private class TimelineGestures(
     }
 
     /** The clip at [x], or a narrow one right next to it. */
-    private fun clipAt(x: Float): Clip? = project.clips
+    private fun clipAt(row: TimelineRows.Row?, x: Float): Clip? = row?.track?.clips.orEmpty()
         .minByOrNull { maxOf(view.xOf(it.start) - x, x - view.xOf(it.end), 0f) }
         ?.takeIf { clip ->
             val (start, end) = view.xOf(clip.start) to view.xOf(clip.end)

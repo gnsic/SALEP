@@ -21,6 +21,9 @@ class VideoException(val code: String, message: String, cause: Throwable? = null
         const val NO_VIDEO = "noVideo"
         const val NO_SOUND = "noAudio"
 
+        /** Like [UNSUPPORTED], for an image or a sound. */
+        const val UNSUPPORTED_FILE = "unsupportedFile"
+
         /** The phone has no decoder for it. */
         const val UNSUPPORTED = "videoUnsupported"
 

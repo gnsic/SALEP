@@ -36,7 +36,7 @@ object SoundFile {
             val (track, format) = extractor.tracks().firstOrNull { (_, format) -> format.mime.startsWith("audio/") }
                 ?: throw VideoException(VideoException.NO_SOUND, "No sound in $uri")
             if (MediaCodecList(MediaCodecList.REGULAR_CODECS).findDecoderForFormat(format) == null) {
-                throw VideoException(VideoException.UNSUPPORTED, "No decoder for $format")
+                throw VideoException(VideoException.UNSUPPORTED_FILE, "No decoder for $format")
             }
             extractor.selectTrack(track)
             val originUs = origin(context, uri, extractor)

@@ -69,6 +69,18 @@ class FilmstripTest {
     private fun waitFor(count: Int) =
         repeat(count) { assertNotNull("thumbnail $it never came", ready.poll(30, TimeUnit.SECONDS)) }
 
+    /** An export may need the only decoder. */
+    @Test
+    fun aPauseFreesTheDecoder() {
+        filmstrip.pause()
+        val thumbnails = import("cfr").take(3)
+        want(thumbnails)
+        assertEquals("nothing is made", null, ready.poll(1, TimeUnit.SECONDS))
+        filmstrip.resume()
+        waitFor(3)
+        assertNotNull(picture(thumbnails[2]))
+    }
+
     @Test
     fun everyThumbnailShowsItsOwnFrame() {
         for (clip in listOf("cfr", "bframes", "vfr")) {

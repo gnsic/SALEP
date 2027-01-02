@@ -27,6 +27,9 @@ class TimelineView(center: Double = 0.0, pixelsPerFrame: Float = 0f) {
 
     var width by mutableIntStateOf(0)
 
+    /** How far the rows have moved up, in pixels. There may be fewer rows by now. */
+    var scroll by mutableFloatStateOf(0f)
+
     /** The frame rate that [center] and [pixelsPerFrame] count in. */
     private var timebase: Timebase? = null
 
@@ -78,8 +81,8 @@ class TimelineView(center: Double = 0.0, pixelsPerFrame: Float = 0f) {
         private const val FITTED_SHARE = 0.35f
 
         val Saver = Saver<TimelineView, List<Number>>(
-            save = { listOf(it.center, it.pixelsPerFrame) },
-            restore = { TimelineView(it[0].toDouble(), it[1].toFloat()) },
+            save = { listOf(it.center, it.pixelsPerFrame, it.scroll) },
+            restore = { saved -> TimelineView(saved[0].toDouble(), saved[1].toFloat()).apply { scroll = saved[2].toFloat() } },
         )
     }
 }
