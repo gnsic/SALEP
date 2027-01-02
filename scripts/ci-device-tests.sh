@@ -23,9 +23,14 @@ slow='while sleep 0.3; do
 done'
 adb shell "su 0 sh -c '$slow'" > /dev/null 2>&1 &
 slowing=$!
-sleep 5
-# shellcheck disable=SC2016
-nice="$(adb shell 'su 0 cut -d " " -f 19 /proc/$(pidof media.swcodec)/stat' | tr -d '\r')"
+# On a busy emulator it takes a while until the loop above has begun.
+nice=
+for _ in $(seq 30); do
+  # shellcheck disable=SC2016
+  nice="$(adb shell 'su 0 cut -d " " -f 19 /proc/$(pidof media.swcodec)/stat' | tr -d '\r')" || true
+  [ "$nice" = 19 ] && break
+  sleep 2
+done
 [ "$nice" = 19 ] || { echo "The decoder is not slowed down: its priority is '$nice'" >&2; exit 1; }
 
 # A failure is remembered, so that one run shows everything that is wrong.
