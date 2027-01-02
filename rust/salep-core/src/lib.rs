@@ -8,6 +8,7 @@
 
 mod command;
 mod error;
+mod keys;
 mod model;
 mod placement;
 mod resolve;
@@ -18,6 +19,7 @@ mod time;
 
 pub use command::Command;
 pub use error::Error;
+pub use keys::{Angle, Bezier, Curve, Key, Keys, Position, Scale, Value};
 pub use model::{
     Asset, AssetId, AssetKind, Canvas, Clip, ClipId, NewAsset, NewAudio, NewImage, NewMedia,
     Project, Rotation, Track, TrackId, TrackKind,

@@ -12,6 +12,8 @@ pub enum Error {
     InvalidCanvas,
     InvalidPlacement,
     InvalidRotation,
+    InvalidCurve,
+    InvalidKeys,
     InvalidAsset(&'static str),
     InvalidTimestamps(&'static str),
     InvalidText,
@@ -48,6 +50,8 @@ impl Error {
             Self::InvalidCanvas => "invalidCanvas",
             Self::InvalidPlacement => "invalidPlacement",
             Self::InvalidRotation => "invalidRotation",
+            Self::InvalidCurve => "invalidCurve",
+            Self::InvalidKeys => "invalidKeys",
             Self::InvalidAsset(_) => "invalidAsset",
             Self::InvalidTimestamps(_) => "invalidTimestamps",
             Self::InvalidText => "invalidText",
@@ -85,6 +89,8 @@ impl fmt::Display for Error {
             }
             Self::InvalidPlacement => write!(f, "the offset or scale is out of range"),
             Self::InvalidRotation => write!(f, "rotation must be 0, 90, 180 or 270 degrees"),
+            Self::InvalidCurve => write!(f, "the handles of the curve are out of range"),
+            Self::InvalidKeys => write!(f, "keyframes are out of order or out of range"),
             Self::InvalidAsset(why) => write!(f, "the media cannot be used: {why}"),
             Self::InvalidTimestamps(why) => write!(f, "the frame timestamps cannot be used: {why}"),
             Self::InvalidText => write!(

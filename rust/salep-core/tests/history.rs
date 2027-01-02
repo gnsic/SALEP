@@ -492,6 +492,8 @@ fn error_codes_are_stable_and_different() {
         (Error::InvalidCanvas, "invalidCanvas"),
         (Error::InvalidPlacement, "invalidPlacement"),
         (Error::InvalidRotation, "invalidRotation"),
+        (Error::InvalidCurve, "invalidCurve"),
+        (Error::InvalidKeys, "invalidKeys"),
         (Error::InvalidAsset(""), "invalidAsset"),
         (Error::InvalidTimestamps(""), "invalidTimestamps"),
         (Error::InvalidText, "invalidText"),

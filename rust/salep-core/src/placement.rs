@@ -195,6 +195,6 @@ pub(crate) fn text_size(canvas: Canvas, size: u32, placement: &Placement) -> Res
 }
 
 /// Divides and rounds to the nearest whole number. `b` is positive.
-fn round(a: i128, b: i128) -> i128 {
+pub(crate) fn round(a: i128, b: i128) -> i128 {
     (2 * a + b).div_euclid(2 * b)
 }
