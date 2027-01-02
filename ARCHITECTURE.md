@@ -2,7 +2,7 @@
 
 SALEP is a precise, offline Android video editor. Rust owns every editing decision. Kotlin owns the screen and the media hardware.
 
-**Status:** v0.1.0 was released on 2 January 2027. Layers (sections 3 to 6) are new since then and belong to v0.2.
+**Status:** v0.1.0 was released on 2 January 2027. Layers (sections 3 to 6), keyframes (section 2.7) and turning (section 3.2) are new since then and belong to v0.2.
 
 | Fixed decision | Value |
 |---|---|
@@ -37,6 +37,7 @@ Dependencies point one way: `ui` → `media` → `core` → `salep-jni` → `sal
 | Which source frame does each thumbnail show? How far apart are the ruler's marks? | Rust |
 | Which source frame appears at project frame *n*, and where on the canvas? | Rust |
 | Which layers can be seen? Where does a picture go that fingers move? | Rust |
+| What is the value between two keys? Where can a key go? How far is a picture turned? | Rust |
 | Which audio samples play between two frames? | Rust |
 | How is that frame decoded, drawn, mixed, played or encoded? | Kotlin |
 | How do the letters of a text look, and where does a line end? | Kotlin |
@@ -153,7 +154,38 @@ It is calculated exactly, in `i128` with `div_euclid`, and from the absolute fra
 
 Images and texts have no source time, so only their two edges are converted.
 
+Keys (section 2.7) are converted from their absolute frame too, so they stay where they were in the picture. If several of a property land on one frame, the last one stays there, the first one goes one frame earlier if that is free, and any others go. A sudden jump therefore stays sudden.
+
 The app moves the playhead with the same formula, so it stays on its cut.
+
+### 2.7 Keyframes
+
+A property can have keys: values at certain frames. Position, scale and angle can have them now. X and Y are one property, so that a path stays a path.
+
+- **Between two keys** the value goes from one to the other. Before the first and after the last one, it stays. A property with keys ignores its value in `placement`.
+- **`at` counts timeline frames from the start of the clip.** Moving a clip takes its keys along. `trimStart` and `split` change `at` by as much as the start moves, so every frame that is left looks as before, also in the middle of a curve. Keys can therefore lie outside their clip. They still count, but can't be seen or moved.
+- **Each frame on its own:** a value depends only on the keys and the frame, never on the frame before. So preview, export and jumps always agree.
+
+**Curves.** A key says how its value goes on to the next key:
+
+| `curve` | Meaning |
+|---|---|
+| left out | Steady |
+| `"hold"` | The value stays and then jumps |
+| `[x1, y1, x2, y2]` | A cubic Bézier curve as in CSS, in thousandths |
+
+`x1` and `x2` are from 0 to 1000, because otherwise time would run backwards. `y1` and `y2` are from -1000 to 2000, so a value can overshoot. Anything else is refused, also in a file. The names in the app, such as "Smooth", are only numbers in the file, so new ones need no new format.
+
+With `n` of `d` frames done, a value between `a` and `b` is:
+
+```
+steady    a + round((b - a) * n / d)
+Bézier    a + round((b - a) * y(t) / 2^32)     t is the first place with x(t) >= n / d
+```
+
+It is calculated in `i128`. Halving finds `t` to 1/2^32, always in the same number of steps. A result outside the range of its property becomes the nearest allowed value.
+
+**For later:** `Keys<V>` in `keys.rs` doesn't know what its values mean. Anything that says how to get from one value to another can be animated. Volume, speed and effects get a field or a struct of their own with such lists. What exists already stays as it is in the file.
 
 ## 3. Canvas
 
@@ -164,12 +196,18 @@ Each clip stores its placement relative to the canvas:
 - `mode`: `fit` (whole picture visible) or `fill` (canvas covered)
 - `offsetX`, `offsetY`: millionths of the canvas width and height
 - `scale`: millionths, applied on top of `mode`, from 0.1% to 100 times
+- `angle`: thousandths of a degree, clockwise around the middle of the picture, up to 100 turns either way. It is written only if it is not 0.
 
 Offsets reach at most ten canvases away.
 
 Changing the canvas edits one field and no clips, so timing is untouched, every clip re-fits itself, and undo restores the previous size exactly.
 
-**Moving a picture:** one finger on the preview moves the picture of the selected clip, and two also change its size. Kotlin measures the fingers in 1/256 canvas pixels, and `movePicture` answers with a placement and a rectangle. A picture that comes near the middle or an edge of the canvas jumps to it. The preview shows exactly that rectangle, and the command is sent once, when the last finger lifts.
+**Moving a picture:** one finger on the preview moves the picture of the selected clip, and two also change its size and turn it. Kotlin measures the fingers in 1/256 canvas pixels, and `movePicture` answers with a placement, a rectangle and a turn. The preview shows exactly those, and the command is sent once, when the last finger lifts.
+
+- **Snapping:** a picture that comes near the middle or an edge of the canvas jumps to it. For a turned one, the upright box around it counts. Angles jump to every eighth of a turn. Lines show what it snapped to.
+- **Turning** starts only after a clear twist, so that changing the size doesn't tilt the picture.
+
+**Exact numbers:** `adjustPicture` changes one number by a step or to a typed value: x and y in pixels from the middle of the canvas, size in percent, or the angle in degrees, all to 1/100. It never snaps.
 
 **Layers:** the pictures of all layers are drawn over each other, the lowest first. Only a video clip that can be shown and covers the whole canvas hides what is below it. Images and texts can be transparent, so they never hide anything.
 
@@ -193,6 +231,18 @@ A 1920×1080 file tagged 90 is therefore placed as 1080×1920, and exactly fills
 3. Turn the quad's texture coordinates by `rotation`, then apply the `SurfaceTexture` matrix, which is always required.
 
 Preview, filmstrip and export all use this path. M3 tests it with clips tagged 0, 90, 180 and 270 whose four corners are different, so a sideways, mirrored, stretched or double-turned picture fails.
+
+### 3.2 Turning
+
+`angle` turns the upright picture after it was placed, around its own middle. This is independent of the rotation tag in section 3.1.
+
+Floating-point sines differ between processors and libraries, so `turn.rs` works out sine and cosine in whole numbers, in 1/2^30. Quarter turns are exact. The same two numbers are used everywhere:
+
+- The renderer puts the corners where they say, without any trigonometry of its own.
+- A turned video hides the layers below only if it covers all four corners of the canvas.
+- Snapping and the outline on the preview use them too.
+
+A turned picture, or one with keys, has soft edges (section 6).
 
 ## 4. Data model
 
@@ -233,11 +283,23 @@ Preview, filmstrip and export all use this path. M3 tests it with clips tagged 0
 - `width` and `height` are the stored size, before `rotation`. See section 3.1.
 - `durationUs` is the length of the video track.
 
-**Clip fields:** `hold` comes after `sourceIn`, and only if it is not 0 (section 2.6). v0.1.0 does not know it.
+**Clip fields:** `hold` comes after `sourceIn`, and only if it is not 0 (section 2.6). v0.1.0 does not know it. `animation` comes last, and only if there are keys (section 2.7):
+
+```json
+"animation": {
+  "position": [
+    { "at": 0, "value": [-600000, 0], "curve": [420, 0, 580, 1000] },
+    { "at": 50, "value": [0, 0] }
+  ],
+  "scale": [{ "at": 0, "value": 1000000 }],
+  "angle": [{ "at": 0, "value": 45000 }]
+}
+```
 
 **Always true, checked after every command and on open:**
 - Clips on a track are sorted by `start` and never overlap.
 - `start >= 0`, `length >= 1`, `sourceIn >= 0`, `hold >= 0`, and `sourceIn + length` fits within the asset's usable length plus `hold`.
+- The keys of a property are sorted by `at`, two are never at the same frame, and every value is in the range of its property. Only clips with a picture have keys.
 - IDs are unique and come from `nextId`, never from random values.
 - `nextId` **does not go back on undo**. Otherwise a new asset could reuse an undone asset's ID and show its cached thumbnails.
 
@@ -274,13 +336,19 @@ The lowest video layer is the **main layer**.
 | `rename` | Changes the project's name |
 | `setCanvas` | Changes width and height |
 | `setTimebase` | Changes the frame rate, and moves every cut to its nearest frame (section 2.6) |
-| `setPlacement` | Changes one clip's placement |
+| `setPlacement` | Changes one clip's placement. Properties with keys keep them. |
+| `setValues` | Changes position, scale or angle at a frame. A property with keys gets one there, unless its value is the same; any other changes its `placement`. |
+| `addKey` | Makes a key of the value at a frame. It goes on like the key before it. |
+| `deleteKey`, `clearKeys` | Removes one key, or all keys of a property. Without keys, the value at that frame stays. |
+| `moveKeys` | Moves all keys at a frame, whatever their property |
+| `setCurve` | Changes how the value goes on from the last key at or before a frame |
 | `addToLayer` | Puts all of an asset on a layer above the main one, or on one for sound. Images are 5 seconds long. |
 | `addText`, `setText` | Adds a text of 5 seconds, or changes what one says |
 | `moveTrack` | Swaps a layer with the next one. Pictures stay above sound. |
 | `deleteTrack` | Removes a layer with its clips |
 | `setVolume` | Changes how loud a layer is |
 
+- Commands for keys count frames on the timeline. A key can only be added, changed or moved inside its clip.
 - A command applies fully, or returns a typed error and changes nothing. Overlaps are errors; SALEP never overwrites a clip silently.
 - A command that would change nothing succeeds, but adds no undo step.
 - Gaps render black and silent.
@@ -315,6 +383,8 @@ Snap targets are frame 0, the playhead and every clip edge except those of the c
 
 So the clip on the screen is always where it will be, and the command on release never fails. Of two places that are equally near, the earlier one wins.
 
+**Keys** move in the same way with `dragKey`: they snap to the playhead, and stay in their clip and between their neighbours.
+
 **New clips** use the gap at the playhead: they start at the playhead and stop at the next clip. If there is no gap there, all of the media goes after the last clip. Nothing that is already there moves.
 
 **New layers:** `addToLayer` and `addText` use the highest layer of the same kind that is free from the playhead on for the whole clip. If there is none, a new layer goes on top of all others, or below all others for sound. They never use the main layer.
@@ -332,7 +402,7 @@ files/projects/<n>/index/<asset>.pts timestamps and keyframes as read from the m
 - If a save fails, for example because the phone is full, the edit stays in memory, the editor says it isn't saved and offers to save again. Leaving asks first.
 - Deleting renames the folder to `<n>.deleted` first, so an interrupted delete is finished the next time the list is read.
 - A project that is damaged or was made by a newer version stays in the list with the reason, and its file is not touched.
-- **Two versions:** the fields for layers are written only if they are used. A project without them still has `schemaVersion` 1 and the same bytes as in v0.1.0, which can open it. Any other project has 2, so v0.1.0 says that a newer version made it.
+- **Two versions:** the fields for layers, turning and keys are written only if they are used. A project without them still has `schemaVersion` 1 and the same bytes as in v0.1.0, which can open it. Any other project has 2, so v0.1.0 says that a newer version made it.
 - Older `schemaVersion` values are migrated in Rust. A newer one is refused and the file is left untouched.
 - Source media is referenced, never copied or modified.
 - Cloud backup is off (`allowBackup` and `dataExtractionRules`), so projects are never uploaded. Moving directly to a new phone still copies them. Uninstalling the app deletes them.
@@ -410,6 +480,7 @@ All JSON crosses as UTF-8 bytes, because JNI strings store emoji differently.
 - **Where thumbnails are:** they are counted from the start of the media, not of the clip. Moving, trimming or splitting a clip therefore reuses them, and zooming out keeps every other one. Only the first can be in between: it shows the clip's first frame, never one that was trimmed away.
 - **Decoders:** phones have few, so the filmstrip frees its own after two seconds without work, and at once for an export.
 - **Rows:** each layer is a row, the highest first, with the main layer and sound at the bottom. About three are visible, and the others scroll. `TimelineRows` works out where they are. With one layer, the timeline looks as it did in v0.1.0.
+- **Keys on the timeline:** each clip shows its keys as diamonds in one line. On the selected clip, a tap goes to a key, and holding picks it up. All keys at one frame move together.
 - **Timeline:** the playhead stays in the middle and the clips move under it, so zooming always stays on the current frame. When the frame rate changes, clips keep their width on the screen. `TimelineView` turns pixels into frames and back, and nothing else does. A drag from the side of the screen edits; it is never Android's gesture for going back.
 - **Audio:** `SoundReader` decodes a source with `MediaCodec` and turns it into 48 kHz stereo with a small built-in resampler. `SoundRenderer` asks Rust which samples of each layer a frame needs, and the rest is silent. Playback and export share it.
 - **Mixing:** `Mixer` adds the layers as whole numbers, each with its volume, and rounds and limits only the sum. One sound at 100% comes out bit for bit. Two loud sounds can reach the limit. An automatic limiter would depend on where playback started, so the volume is the cure.
@@ -441,6 +512,7 @@ All JSON crosses as UTF-8 bytes, because JNI strings store emoji differently.
 |---|---|---|
 | Time, model, commands, undo | Unit and property tests, including the section 2 guarantees | `cargo test` |
 | Layers | `layers.rs` edits several layers at random and checks every rule, undo and redo, and that a file without layers stays as it was. `LayersTest` reads pixels: order, transparency and soft edges, upright photos, texts, and the same picture with one decoder as with many. | `cargo test` and CI emulator |
+| Keyframes | `keys.rs`, `turn.rs`, `animation.rs` and the random editing in `layers.rs` check curves, ranges and turns, that cutting changes no frame that is left, and that saved keys come back byte for byte. `LayersTest` draws an animated project in order and in random jumps, and every pixel has to be the same. `ExportTest` compares every frame of an exported one with the preview. `TimelineTest` and the smoke test add, edit, move and delete keys by touch. | `cargo test` and CI emulator |
 | Bridge, desktop | `NativeCoreTest` calls every function in a desktop build of `salep-jni` | Local and CI |
 | Bridge, Android | The same test file, on Android | CI emulator |
 | Autosave | `ProjectStoreTest` stops a save halfway, makes one fail, and opens damaged files | CI emulator |
@@ -511,7 +583,7 @@ Every milestone must also pass `cargo test`, a real APK build, `verify-apk.sh` a
 
 ### Later
 
-- **v0.2:** layers for video, images, sound and text, with order, position, size and volume (done, not released); background export; relinking missing media
+- **v0.2:** layers for video, images, sound and text, with order, position, size and volume, and keyframes for position, size and rotation (both done, not released); background export; relinking missing media
 - **v0.3:** moving clips between layers, waveforms, HEVC and HDR
 
 ## 11. Known risks

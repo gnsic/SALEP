@@ -2,7 +2,7 @@
 
 Precise, offline Android video editor. Rust decides, Kotlin draws and decodes. Read `ARCHITECTURE.md` before changing the data model, the bridge or anything to do with time.
 
-**Status:** v0.1.0 was released on 2 January 2027. Work on v0.2 has begun, with layers for video, images, sound and text.
+**Status:** v0.1.0 was released on 2 January 2027. Work on v0.2 has begun, with layers for video, images, sound and text, and keyframes for position, size and rotation.
 
 ## Commands
 
@@ -64,7 +64,9 @@ The app version is written once, in the root `Cargo.toml`. Gradle reads it from 
 - Store time as whole project frames. Convert from the absolute frame number, never by adding up durations.
 - Only `setTimebase` changes a project's timebase. It converts edges and origins, never `length` or `sourceIn` (`ARCHITECTURE.md` section 2.6).
 - A layer holds clips of one kind. Only a video that covers the whole canvas hides the layers below it (`lowestVisible`); images and text never do.
-- Write a field of `project.json` only if it is used, so that projects without layers stay readable for v0.1.0. `ARCHITECTURE.md` section 4.4 says when `schemaVersion` is 2.
+- Everything that can change over time uses `Keys<V>` (`ARCHITECTURE.md` section 2.7). A value depends only on the keys and the frame, never on the frame before. Cutting a clip changes no frame that is left.
+- Sine and cosine come only from `turn.rs`, also for Kotlin.
+- Write a field of `project.json` only if it is used, so that projects without layers, turns and keys stay readable for v0.1.0. `ARCHITECTURE.md` section 4.4 says when `schemaVersion` is 2.
 - Use only the frame and audio rules in `ARCHITECTURE.md` section 2. The 3/7 sampling point is deliberate; do not "simplify" it to the start or middle of a frame.
 - No `unwrap`, `expect` or `panic!` outside tests. Return typed errors.
 - `unsafe` only in `salep-jni`.
@@ -74,17 +76,17 @@ The app version is written once, in the root `Cargo.toml`. Gradle reads it from 
 ## Kotlin
 
 - No timeline maths. `TimelineView` turns a touch position into a frame number once, then ask Rust.
-- While dragging, show only what `NativeCore.drag` and `NativeCore.movePicture` return. Send the command once, when the finger lifts.
+- While dragging, show only what `NativeCore.drag`, `dragKey`, `movePicture` and `adjustPicture` return. Send the command once, when the finger lifts.
 - Only `NativeCore` declares `external` functions. When one changes, update its Rust function and `app/src/sharedTest/.../NativeCoreTest.kt` in the same commit. That test runs on the desktop and on Android, so it uses no Android classes.
 - Decoding, encoding and file access never run on the main thread.
 - Save an edit before showing it. `SavedProject` does this; never edit a project any other way.
-- Build screens from `ui/kit`: `Button`, `IconButton`, `Choice`, `Field`, `Slider`, `Dialog`, `TopBar`, `Label`. No Material. Add to the kit instead of styling a control inside a screen.
+- Build screens from `ui/kit`: `Button`, `IconButton`, `Choice`, `Field`, `Stepper`, `Slider`, `Dialog`, `TopBar`, `Label`. No Material. Add to the kit instead of styling a control inside a screen.
 - Everything touchable is at least 48 dp wide and high (`TouchTarget`). `smoke-test.py` checks this.
 - Keep the greys neutral. Use colour only for meaning, because a tint changes how video looks.
 - No allocation per frame during playback. Use index loops and reused arrays there; `PlaybackTest` counts objects.
 - During playback, the sound is the clock. Never make it wait for the picture, and never work out the time from anything else.
 - Draw every layer right after decoding it, before the next one is decoded. Then one decoder is enough, and the picture never depends on how many a phone has.
-- Images and texts are premultiplied: blend with `GL_ONE, GL_ONE_MINUS_SRC_ALPHA`. Video is opaque and never blended.
+- Images and texts are premultiplied: blend with `GL_ONE, GL_ONE_MINUS_SRC_ALPHA`. Video is opaque and never blended, with one exception: the outermost pixel of a picture that is turned or has keys is soft. Turn blending off again right after it.
 - Mix sound in whole numbers, and round and limit only the finished sum. One sound at 100% must stay bit-identical.
 - Preview and export use the same renderers: `FrameRenderer` with `CanvasRenderer`, and `SoundRenderer`.
 - An export is exact or it stops. Never leave out a frame, guess the encoder's delay, or keep an unfinished file.
