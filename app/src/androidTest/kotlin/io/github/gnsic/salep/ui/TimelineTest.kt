@@ -17,6 +17,7 @@ import io.github.gnsic.salep.core.Clip
 import io.github.gnsic.salep.core.Command
 import io.github.gnsic.salep.core.Font
 import io.github.gnsic.salep.core.Grip
+import io.github.gnsic.salep.core.Placement
 import io.github.gnsic.salep.core.Project
 import io.github.gnsic.salep.core.ProjectState
 import io.github.gnsic.salep.core.ProjectStore
@@ -30,7 +31,10 @@ import io.github.gnsic.salep.media.SoundFile
 import io.github.gnsic.salep.media.VideoFile
 import java.io.File
 import java.io.IOException
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -484,7 +488,7 @@ class TimelineTest {
         tap(CLIP)
         tap("Fill")
         waitForClips("filling the canvas") { it[0].fills && !it[1].fills }
-        tap("Delete and close gap")
+        tapTool("Delete and close gap")
         waitForClips("closing the gap") { it == listOf(second.copy(start = 0)) }
     }
 
@@ -663,6 +667,170 @@ class TimelineTest {
         assertTrue("$scale", scale in 450_000..650_000)
         checkOneStep(before)
     }
+
+    /** The line between two fingers turns by [degrees], clockwise. */
+    private fun twist(x: Float, y: Float, degrees: Int, far: Float = 90f.dp()) {
+        val places = (0..degrees / 15).map { it * 15 * PI / 180 }
+        touch(
+            places.map { x + (cos(it) * far).toFloat() to y + (sin(it) * far).toFloat() },
+            places.map { x - (cos(it) * far).toFloat() to y - (sin(it) * far).toFloat() },
+            stayMs = 100,
+        )
+    }
+
+    private val title get() = layers.last().clips.single()
+
+    /** Waits until the text has changed. */
+    private fun waitForTitle(what: String, isRight: (Clip) -> Boolean): Clip =
+        waitForLayers(what) { it.lastOrNull()?.clips?.singleOrNull()?.let(isRight) == true }.last().clips.single()
+
+    private fun openTransform() {
+        openLayers()
+        tap(TEXT)
+        find("Edit text")
+        tapTool("Transform")
+        find("More X")
+    }
+
+    @Test
+    fun twoFingersTurnThePicture() {
+        openLayers()
+        val before = layers
+        val (x, y) = find("Preview").let { it.exactCenterX() to it.exactCenterY() }
+        tap(TEXT)
+        find("Edit text")
+        twist(x, y, degrees = 60)
+        val turned = waitForLayers("turning the text") { it != before }.last().clips.single().placement
+        // The first few degrees only show that it is a twist. Then it comes near 45 or 60 degrees.
+        assertTrue("$turned", turned.angle in 45_000..60_000)
+        assertTrue("it stays in its place: $turned", abs(turned.offsetX) < 20_000 && abs(turned.offsetY) < 20_000)
+        assertTrue("its size stays: $turned", turned.scale in 950_000..1_050_000)
+        checkOneStep(before)
+    }
+
+    /** One step to the right is exactly one pixel of the 320, however often, and all of it is one edit. */
+    @Test
+    fun theTransformPanelIsExact() {
+        openTransform()
+        val before = layers
+        tap("More X")
+        assertEquals(Placement(false, 3_125, 0, 1_000_000), waitForTitle("one pixel to the right") { it != before.last().clips.single() }.placement)
+        find("1 px")
+        tap("0.1")
+        tap("Less X")
+        find("0.9 px")
+        assertEquals(2_813, waitForTitle("a tenth to the left") { it.placement.offsetX != 3_125 }.placement.offsetX)
+        repeat(2) { tap("Undo") }
+        waitForLayers("undoing both") { it == before }
+
+        // Holding repeats, and is still one step.
+        find("0 px")
+        tap("10")
+        val more = find("More Y")
+        touch(listOf(more.exactCenterX() to more.exactCenterY()), holdMs = 1_500)
+        val down = waitForTitle("moving down") { it.placement.offsetY != 0 }.placement.offsetY
+        assertTrue("$down", down >= 3 * 55_555)
+        checkOneStep(before)
+
+        tap("X: 0 px")
+        typeNumber("40.5", isNegative = true)
+        assertEquals("40.5 of 320 pixels", -126_562, waitForTitle("typing X") { it.placement.offsetX != 0 }.placement.offsetX)
+        tap("Rotation")
+        tap("Angle: 0°")
+        typeNumber("370.25")
+        assertEquals(370_250, waitForTitle("typing the angle") { it.placement.angle != 0 }.placement.angle)
+        tap("Size")
+        tap("Size: 100%")
+        typeNumber("62.5")
+        assertEquals(625_000, waitForTitle("typing the size") { it.placement.scale != 1_000_000 }.placement.scale)
+        tap("Close")
+        find("Edit text")
+        repeat(3) {
+            val now = layers
+            waitFor("Undo being possible") { true.takeIf { isEnabled("Undo") } }
+            tap("Undo")
+            waitForLayers("undoing") { it != now }
+        }
+        assertEquals(before, layers)
+    }
+
+    private fun typeNumber(digits: String, isNegative: Boolean = false) {
+        waitFor("the cursor") { true.takeIf { everything().any { it.isEditable && it.isFocused } } }
+        instrumentation.sendStringSync(digits)
+        if (isNegative) tap("±")
+        tap("Set")
+        waitFor("the window closing") { true.takeIf { onScreen("Set") == null } }
+    }
+
+    @Test
+    fun keysAreAddedEditedMovedAndDeleted() {
+        openTransform()
+        val before = layers
+        assertFalse("there are no other keys", isEnabled("Next key") || isEnabled("Previous key"))
+        tap("Add key")
+        waitForTitle("adding a key") { it.keys == listOf(0L) }
+        find("Delete key")
+        // Keys cover a part of their own clip, so this measures another one.
+        val frame = find(CLIP).width() / 90f
+        // Far enough away that a finger can tell both keys apart.
+        dragBy(find("Timeline"), -30 * frame, stayMs = 300)
+        find("Add key")
+        val at = playhead().toLong()
+        tap("10")
+        tap("More X")
+        // What has keys gets another one here. What has none doesn't.
+        val moved = waitForTitle("a second key") { it.keys.size == 2 }
+        assertEquals(listOf(0L, at) to 0, moved.keys to moved.placement.angle)
+        find("10 px")
+        tap("Previous key")
+        find("00:00:00:00")
+        find("0 px")
+
+        tap("Curve: Steady")
+        tap("Smooth")
+        find("Curve: Smooth")
+        val smooth = layers
+
+        // Holding a diamond picks it up, and a tap goes to it.
+        dragBy(find("Key at ${code(at)}"), 12 * frame, holdMs = HOLD_MS)
+        val later = waitForTitle("moving the key") { it.keys.getOrNull(1) != at }.keys
+        assertEquals("the other one stays", 0L, later[0])
+        assertTrue("$at, $later", later[1] in at + 8..at + 14)
+        tap("Key at ${code(later[1])}")
+        find(code(later[1]))
+        find("10 px")
+        tap("Undo")
+        waitForLayers("moving it back") { it == smooth }
+
+        tap("Key at 00:00:00:00")
+        find("00:00:00:00")
+        tap("Delete key")
+        waitForTitle("deleting a key") { it.keys == listOf(at) }
+        find("10 px")
+        // Deleting the key, the curve, the second key and the first one. Only the file shows the curve.
+        for (step in 1..4) {
+            val now = file()
+            waitFor("Undo being possible") { true.takeIf { isEnabled("Undo") } }
+            tap("Undo")
+            waitFor("undoing step $step") { true.takeIf { file() != now } }
+        }
+        waitForLayers("everything being as before") { it == before }
+        waitFor("nothing being left to undo") { true.takeIf { !isEnabled("Undo") } }
+    }
+
+    /** The project file as text, once all of it is there. */
+    private fun file(): String = waitFor("reading the project") {
+        try {
+            File(root, "$number/project.json").readBytes().also { Project.open(it).close() }.decodeToString()
+        } catch (_: SalepCoreException) {
+            null
+        } catch (_: IOException) {
+            null
+        }
+    }
+
+    /** What the timecode says at a frame. */
+    private fun code(frame: Long) = "00:00:%02d:%02d".format(frame / 30, frame % 30)
 
     private companion object {
         const val TEXT = "Text 1, Words"

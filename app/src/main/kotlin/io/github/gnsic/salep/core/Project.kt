@@ -473,7 +473,10 @@ class Project private constructor(private val handle: Long) : Closeable {
     fun drag(clip: Clip, grip: Grip, frame: Long, playhead: Long, threshold: Long): Landing {
         val span = LongArray(NativeCore.SPAN_VALUES)
         val to = NativeCore.drag(handle, clip.id, grip.code, frame, playhead, threshold, span)
-        return Landing(to, clip.copy(start = span[0], length = span[1], sourceIn = span[2]))
+        // A clip takes its keys along. Trimming leaves them where they are.
+        val moved = if (grip == Grip.CLIP) span[0] - clip.start else 0
+        val keys = if (moved == 0L) clip.keys else clip.keys.map { it + moved }
+        return Landing(to, clip.copy(start = span[0], length = span[1], sourceIn = span[2], keys = keys))
     }
 
     /** Where the picture of [clip] goes when fingers move it from where it is at [frame]. */

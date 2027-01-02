@@ -17,15 +17,19 @@ import androidx.lifecycle.SavedStateHandle
 import io.github.gnsic.salep.core.Canvas
 import io.github.gnsic.salep.core.Clip
 import io.github.gnsic.salep.core.Command
+import io.github.gnsic.salep.core.Curve
 import io.github.gnsic.salep.core.Gesture
 import io.github.gnsic.salep.core.Grip
+import io.github.gnsic.salep.core.KeyInfo
 import io.github.gnsic.salep.core.Landing
 import io.github.gnsic.salep.core.NativeCore
+import io.github.gnsic.salep.core.Part
 import io.github.gnsic.salep.core.PictureMove
 import io.github.gnsic.salep.core.Project
 import io.github.gnsic.salep.core.ProjectEntry
 import io.github.gnsic.salep.core.ProjectState
 import io.github.gnsic.salep.core.ProjectStore
+import io.github.gnsic.salep.core.Property
 import io.github.gnsic.salep.core.SalepCoreException
 import io.github.gnsic.salep.core.SavedProject
 import io.github.gnsic.salep.core.Text
@@ -56,6 +60,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 
 sealed interface Screen {
     /** [entries] is null until the list has been read. */
@@ -75,6 +80,9 @@ sealed interface Screen {
 
 /** A [clip] that a finger holds by its [grip], and where it would be if it let go now. */
 data class Drag(val clip: Clip, val grip: Grip, val landing: Landing, val isDropped: Boolean = false)
+
+/** The keys of [clip] at frame [from] that a finger holds, and the frame [to] where they would be now. */
+data class KeyDrag(val clip: Long, val from: Long, val to: Long, val isDropped: Boolean = false)
 
 /** What the last export is doing. */
 sealed interface Export {
@@ -156,6 +164,13 @@ class AppModel(private val app: Application, private val savedState: SavedStateH
     var picture: PictureMove? by mutableStateOf(null)
         private set
     private var isPictureDropped = false
+
+    /** What a finger is doing to keys, until the edit that it ends with is saved. */
+    var keyDrag: KeyDrag? by mutableStateOf(null)
+        private set
+
+    /** Whether a finger holds something that an edit could take away. */
+    private val isHolding: Boolean get() = drag != null || picture != null || keyDrag != null
 
     /** Goes up with every new thumbnail. Read it before [thumbnail] to draw again when one is ready. */
     var newThumbnails by mutableIntStateOf(0)
@@ -314,20 +329,32 @@ class AppModel(private val app: Application, private val savedState: SavedStateH
         return track.clipAt(frame)?.takeIf { it.id == selected }
     }
 
-    fun canMovePicture(): Boolean = picture == null && drag == null && export == null && selectedPicture() != null
+    fun canMovePicture(): Boolean = !isHolding && export == null && selectedPicture() != null
 
     /**
      * Shows the selected picture after a [gesture]. Nothing changes until [dropPicture]. Rust decides
      * where it goes.
      */
-    fun movePicture(gesture: Gesture, threshold: Long) {
-        if (isPictureDropped) return
+    fun movePicture(gesture: Gesture, threshold: Long) = changePicture { project, clip ->
+        project.movePicture(clip, frame, gesture, threshold)
+    }
+
+    /**
+     * Shows the selected picture with another number: [value] in hundredths, or [value] more than it has
+     * now with [isStep]. Nothing changes until [dropPicture].
+     */
+    fun adjustPicture(part: Part, value: Long, isStep: Boolean) = changePicture { project, clip ->
+        project.adjustPicture(clip, frame, part, value, isStep)
+    }
+
+    private fun changePicture(change: (SavedProject, Clip) -> PictureMove) {
+        if (isPictureDropped || drag != null || keyDrag != null || export != null) return
         pause()
         val editing = project ?: return
         val state = editor ?: return
         val clip = selectedPicture() ?: return cancelPicture()
         try {
-            picture = editing.movePicture(clip, frame, gesture, threshold)
+            picture = change(editing, clip)
         } catch (_: SalepCoreException) {
             // An undo that was still running has taken the clip away.
             return cancelPicture()
@@ -370,9 +397,81 @@ class AppModel(private val app: Application, private val savedState: SavedStateH
         }
     }
 
+    /** What to show about the keys of the selected picture at the playhead. It is null during playback. */
+    fun keyInfo(property: Property): KeyInfo? {
+        if (isPlaying) return null
+        val clip = selectedPicture() ?: return null
+        return try {
+            project?.keyInfo(clip.id, property, frame)
+        } catch (_: SalepCoreException) {
+            // An edit has just removed it. The new state arrives in a moment.
+            null
+        }
+    }
+
+    /** Adds a key at the playhead, or deletes the one that is there. */
+    fun toggleKey(property: Property) = editKeys { clip, frame ->
+        if (keyInfo(property)?.isKey == true) Command.deleteKey(clip, frame, property) else Command.addKey(clip, frame, property)
+    }
+
+    /** Changes how the property gets from the key at or before the playhead to the next one. */
+    fun setCurve(property: Property, curve: Curve) = editKeys { clip, frame -> Command.setCurve(clip, frame, property, curve) }
+
+    /** Deletes all keys. The picture stays as it is at the playhead. */
+    fun clearKeys(property: Property) = editKeys { clip, frame -> Command.clearKeys(clip, frame, property) }
+
+    private fun editKeys(command: (Long, Long) -> JSONObject) {
+        pause()
+        val clip = selectedPicture() ?: return
+        val change = command(clip.id, frame)
+        edit { it.apply(change) }
+    }
+
+    /** Goes to the nearest frame of the selected clip, so that its picture can be changed. */
+    fun goToSelected() {
+        val clip = editor?.clip(selected) ?: return
+        if (frame !in clip.start until clip.end) seek(frame.coerceIn(clip.start, clip.end - 1))
+    }
+
+    /** Picks up the keys of [clip] at frame [from]. Nothing changes until [dropKeys]. */
+    fun startKeyDrag(clip: Long, from: Long) {
+        if (isHolding || export != null) return
+        pause()
+        keyDrag = KeyDrag(clip, from, from)
+    }
+
+    /** Shows the keys where they would be if the finger let go at [to]. Rust decides where that is. */
+    fun dragKeysTo(to: Long, threshold: Long) {
+        val dragging = keyDrag?.takeIf { !it.isDropped } ?: return
+        val landing = try {
+            project?.dragKey(dragging.clip, dragging.from, to, frame, threshold) ?: return
+        } catch (_: SalepCoreException) {
+            // An undo that was still running has taken the keys away.
+            return cancelKeyDrag()
+        }
+        if (landing != dragging.to) keyDrag = dragging.copy(to = landing)
+    }
+
+    /** Makes the edit that the finger has been showing, as one undo step. */
+    fun dropKeys() {
+        val dropped = keyDrag?.copy(isDropped = true) ?: return
+        keyDrag = dropped
+        attempt {
+            try {
+                editNow { it.apply(Command.moveKeys(dropped.clip, dropped.from, dropped.to)) }
+            } finally {
+                keyDrag = null
+            }
+        }
+    }
+
+    fun cancelKeyDrag() {
+        if (keyDrag?.isDropped == false) keyDrag = null
+    }
+
     /** Starts to move or trim [clip]. Nothing changes until [drop]. */
     fun startDrag(clip: Clip, grip: Grip) {
-        if (drag != null) return
+        if (isHolding) return
         pause()
         selected = clip.id
         drag = Drag(clip, grip, Landing(if (grip == Grip.END) clip.end else clip.start, clip))
@@ -438,7 +537,7 @@ class AppModel(private val app: Application, private val savedState: SavedStateH
     fun play() {
         val editing = project ?: return
         val state = editor?.takeIf { it.length > 0 } ?: return
-        if (isPlaying || drag != null || picture != null) return
+        if (isPlaying || isHolding) return
         if (!focus.take()) {
             problem = NO_SOUND
             return
@@ -658,6 +757,7 @@ class AppModel(private val app: Application, private val savedState: SavedStateH
         moveTo(0)
         selected = null
         drag = null
+        keyDrag = null
         picture = null
         showEditor(withContext(disk) { editorFor(opened) })
         restoreIndexes(opened)
@@ -671,6 +771,7 @@ class AppModel(private val app: Application, private val savedState: SavedStateH
             // All frame numbers from before mean something else now.
             if (isPlaying) stopPlayback()
             cancelDrag()
+            cancelKeyDrag()
             moveTo(timebase.frameFrom(old, frame))
         }
         if (editor.project.clip(selected) == null) selected = null
@@ -744,7 +845,7 @@ class AppModel(private val app: Application, private val savedState: SavedStateH
 
     /** Ignored while a finger holds something, because the edit could take it away, and during an export. */
     private fun edit(onDone: () -> Unit = {}, change: (SavedProject) -> Unit) {
-        if (drag != null || picture != null || export != null) return
+        if (isHolding || export != null) return
         attempt {
             editNow(change)
             onDone()

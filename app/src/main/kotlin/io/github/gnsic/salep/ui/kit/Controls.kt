@@ -3,11 +3,15 @@ package io.github.gnsic.salep.ui.kit
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
@@ -49,9 +54,12 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.TextStyle
@@ -62,6 +70,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
+import kotlinx.coroutines.withTimeoutOrNull
 
 private val Corner = RoundedCornerShape(4.dp)
 
@@ -139,13 +148,105 @@ fun Choice(selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier
     }
 }
 
+/**
+ * A number with a button on each side that makes it smaller or larger by one step. A touch on the
+ * number itself calls [onType].
+ *
+ * Holding a button goes on and on. [onSteps] says how many steps it has been so far, below zero for
+ * [less], and [onDone] comes once when the finger lifts.
+ */
+@Composable
+fun Stepper(
+    label: String,
+    value: String,
+    less: String,
+    more: String,
+    onSteps: (Long) -> Unit,
+    onDone: () -> Unit,
+    onType: () -> Unit,
+    enabled: Boolean = true,
+) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Label(label, Modifier.width(56.dp), Type.small, maxLines = 1)
+        HoldButton("\u2212", less, enabled, { onSteps(-it) }, onDone)
+        Box(
+            Modifier
+                .weight(1f)
+                .height(TouchTarget)
+                .border(1.dp, Palette.line, Corner)
+                .clip(Corner)
+                .clickable(enabled = enabled, role = Role.Button, onClick = onType)
+                .semantics { contentDescription = "$label: $value" }
+                .padding(horizontal = 8.dp),
+            contentAlignment = Alignment.Center,
+        ) { Label(value, style = Type.body.copy(color = if (enabled) Palette.text else Palette.line), maxLines = 1) }
+        HoldButton("+", more, enabled, onSteps, onDone)
+    }
+}
+
+/** Does one step when it is touched, and then more and more until the finger lifts. */
+@Composable
+private fun HoldButton(sign: String, description: String, enabled: Boolean, onSteps: (Long) -> Unit, onDone: () -> Unit) {
+    val step by rememberUpdatedState(onSteps)
+    val done by rememberUpdatedState(onDone)
+    val touches = remember { MutableInteractionSource() }
+    Box(
+        Modifier
+            .size(TouchTarget)
+            .clip(Corner)
+            .background(Palette.control)
+            .indication(touches, LocalIndication.current)
+            .semantics {
+                contentDescription = description
+                role = Role.Button
+                if (!enabled) {
+                    disabled()
+                } else {
+                    onClick {
+                        step(1)
+                        done()
+                        true
+                    }
+                }
+            }
+            .pointerInput(enabled) {
+                if (enabled) detectTapGestures(onPress = { place ->
+                    val press = PressInteraction.Press(place)
+                    touches.emit(press)
+                    // A finger that scrolls has touched the button too. It must not change anything.
+                    var isOver = withTimeoutOrNull(HOLD_MS) { tryAwaitRelease() }
+                    var steps = if (isOver == false) 0L else 1L
+                    try {
+                        if (steps > 0) step(steps)
+                        while (isOver == null) {
+                            isOver = withTimeoutOrNull(REPEAT_MS) { tryAwaitRelease() }
+                            if (isOver == null) step(++steps)
+                        }
+                    } finally {
+                        if (steps > 0) done()
+                        touches.tryEmit(PressInteraction.Release(press))
+                    }
+                })
+            },
+        contentAlignment = Alignment.Center,
+    ) { Label(sign, style = Type.title.copy(color = if (enabled) Palette.text else Palette.line)) }
+}
+
+private const val HOLD_MS = 400L
+private const val REPEAT_MS = 60L
+
+/** What can be a part of a number with a sign and a fraction. */
+private val NumberOnly = InputTransformation.maxLengthReject(10).then {
+    if (asCharSequence().any { it !in '0'..'9' && it !in "-\u2212.," }) revertAllChanges()
+}
+
 private val DigitsOnly = InputTransformation.maxLengthReject(5).then {
     if (asCharSequence().any { it !in '0'..'9' }) revertAllChanges()
 }
 
 /**
- * A single line of text. With [digits], it accepts only a whole number. With [mostLetters], it has
- * several lines and takes no more than that.
+ * A single line of text. With [digits], it accepts only a whole number, and with [decimal], one that
+ * can have a sign and a fraction. With [mostLetters], it has several lines and takes no more than that.
  */
 @Composable
 fun Field(
@@ -153,6 +254,7 @@ fun Field(
     text: TextFieldState,
     modifier: Modifier = Modifier,
     digits: Boolean = false,
+    decimal: Boolean = false,
     mostLetters: Int? = null,
 ) {
     var focused by remember { mutableStateOf(false) }
@@ -164,11 +266,19 @@ fun Field(
                 .fillMaxWidth()
                 .onFocusChanged { focused = it.isFocused }
                 .semantics { contentDescription = label },
-            inputTransformation = if (digits) DigitsOnly else mostLetters?.let(InputTransformation::maxLengthReject),
+            inputTransformation = when {
+                digits -> DigitsOnly
+                decimal -> NumberOnly
+                else -> mostLetters?.let(InputTransformation::maxLengthReject)
+            },
             textStyle = Type.body,
             keyboardOptions = KeyboardOptions(
-                capitalization = if (digits) KeyboardCapitalization.None else KeyboardCapitalization.Sentences,
-                keyboardType = if (digits) KeyboardType.Number else KeyboardType.Text,
+                capitalization = if (digits || decimal) KeyboardCapitalization.None else KeyboardCapitalization.Sentences,
+                keyboardType = when {
+                    digits -> KeyboardType.Number
+                    decimal -> KeyboardType.Decimal
+                    else -> KeyboardType.Text
+                },
                 imeAction = if (mostLetters == null) ImeAction.Done else ImeAction.Default,
             ),
             lineLimits = if (mostLetters == null) TextFieldLineLimits.SingleLine else TextFieldLineLimits.MultiLine(2, 4),

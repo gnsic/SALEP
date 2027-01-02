@@ -34,6 +34,9 @@ object Palette {
     val text = Color(0xFFEDEDED)
     val danger = Color(0xFFFF9A8C)
 
+    /** A line that a picture has jumped to. */
+    val snapped = Color(0xFF4DD0E1)
+
     /** What an empty part of the video looks like. */
     val picture = Color.Black
 }
