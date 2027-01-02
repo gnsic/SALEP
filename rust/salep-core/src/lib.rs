@@ -19,8 +19,8 @@ mod time;
 pub use command::Command;
 pub use error::Error;
 pub use model::{
-    Asset, AssetId, AssetKind, Canvas, Clip, ClipId, NewAsset, Project, Rotation, Track, TrackId,
-    TrackKind,
+    Asset, AssetId, AssetKind, Canvas, Clip, ClipId, NewAsset, NewAudio, NewImage, NewMedia,
+    Project, Rotation, Track, TrackId, TrackKind,
 };
 pub use placement::{FitMode, Placement, Rect, place};
 pub use resolve::{AudioSegment, Thumbnail, VideoFrame};

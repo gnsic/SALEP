@@ -141,6 +141,81 @@ impl NewAsset {
     }
 }
 
+/// What the app knows about an image before importing it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NewImage {
+    /// Where the image is.
+    pub uri: String,
+    /// The file name to show.
+    pub name: String,
+    /// Width of the upright image.
+    pub width: u32,
+    /// Height of the upright image.
+    pub height: u32,
+}
+
+/// What the app knows about a file with sound before importing it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NewAudio {
+    /// Where the sound is.
+    pub uri: String,
+    /// The file name to show.
+    pub name: String,
+    /// How long it is heard.
+    pub duration_us: i64,
+    /// First timestamp in the file. It is negative if the file starts with samples that are
+    /// not meant to be heard.
+    pub audio_origin_us: i64,
+}
+
+/// Media of any kind, before importing it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum NewMedia {
+    /// A video.
+    Video(NewAsset),
+    /// An image.
+    Image(NewImage),
+    /// Sound.
+    Audio(NewAudio),
+}
+
+impl NewMedia {
+    /// Reads the JSON sent by the app. Without a `kind`, it is a video.
+    pub fn from_json(json: &[u8]) -> Result<Self, Error> {
+        #[derive(Deserialize)]
+        struct Kind {
+            kind: Option<String>,
+        }
+        let Kind { kind } = serde_json::from_slice(json)?;
+        if kind.is_some() {
+            Ok(serde_json::from_slice(json)?)
+        } else {
+            NewAsset::from_json(json).map(Self::Video)
+        }
+    }
+}
+
+impl From<NewAsset> for NewMedia {
+    fn from(new: NewAsset) -> Self {
+        Self::Video(new)
+    }
+}
+
+impl From<NewImage> for NewMedia {
+    fn from(new: NewImage) -> Self {
+        Self::Image(new)
+    }
+}
+
+impl From<NewAudio> for NewMedia {
+    fn from(new: NewAudio) -> Self {
+        Self::Audio(new)
+    }
+}
+
 /// What imported media is.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -155,6 +230,15 @@ pub enum AssetKind {
 }
 
 impl AssetKind {
+    /// The layers it can be on.
+    pub(crate) fn track_kind(self) -> TrackKind {
+        match self {
+            Self::Video => TrackKind::Video,
+            Self::Image => TrackKind::Image,
+            Self::Audio => TrackKind::Audio,
+        }
+    }
+
     #[allow(clippy::trivially_copy_pass_by_ref)] // Serde passes a reference.
     fn is_video(&self) -> bool {
         *self == Self::Video
@@ -203,6 +287,15 @@ impl Asset {
         }
     }
 
+    /// How long a new clip of it is, if there is room.
+    pub(crate) fn new_length(&self, timebase: Timebase) -> Result<Frame, Error> {
+        let usable = self.check(timebase)?;
+        Ok(match self.kind {
+            AssetKind::Image => still_length(timebase),
+            AssetKind::Video | AssetKind::Audio => usable,
+        })
+    }
+
     /// Checks the asset and returns its usable length in project frames. An image lasts for as
     /// long as anyone wants.
     pub(crate) fn check(&self, timebase: Timebase) -> Result<Frame, Error> {
@@ -245,6 +338,12 @@ impl Asset {
             _ => Err(Error::InvalidAsset("it is too long")),
         }
     }
+}
+
+/// How long a new clip of an image or a text is: 5 seconds, to the nearest frame.
+pub(crate) fn still_length(timebase: Timebase) -> Frame {
+    let (num, den) = (i64::from(timebase.num()), i64::from(timebase.den()));
+    (2 * 5 * num + den).div_euclid(2 * den)
 }
 
 /// Part of an asset or a text, placed on a track.
@@ -307,6 +406,14 @@ impl Clip {
         Ok(())
     }
 
+    /// The same for an image or a text. It has no time of its own, so only its edges matter.
+    pub(crate) fn change_still_rate(&mut self, old: Timebase, new: Timebase) -> Result<(), Error> {
+        let end = narrow(new.frame_from(old, self.end()))?;
+        self.start = narrow(new.frame_from(old, self.start))?;
+        self.length = end - self.start;
+        Ok(())
+    }
+
     /// Checks the clip against the usable length of its asset.
     pub(crate) fn check(&self, usable: Frame) -> Result<(), Error> {
         if self.length < 1 {
@@ -352,6 +459,11 @@ impl TrackKind {
     /// Whether its clips go on with time. All others look the same at every moment.
     pub(crate) fn is_timed(self) -> bool {
         matches!(self, Self::Video | Self::Audio)
+    }
+
+    /// Whether it can be seen.
+    pub(crate) fn is_picture(self) -> bool {
+        self != Self::Audio
     }
 }
 
@@ -430,6 +542,11 @@ impl Track {
         }
     }
 
+    /// Whether nothing is there from `start` up to but not including `end`.
+    pub(crate) fn is_free(&self, start: Frame, end: Frame) -> bool {
+        !self.clips.iter().any(|c| c.start < end && start < c.end())
+    }
+
     /// The first frame after the last clip.
     pub(crate) fn end(&self) -> Frame {
         self.clips.last().map_or(0, Clip::end)
@@ -495,6 +612,32 @@ impl Project {
     /// Frames up to the end of the last clip.
     pub(crate) fn length(&self) -> Frame {
         self.tracks.iter().map(|t| t.end()).max().unwrap_or(0)
+    }
+
+    /// A clip and its track.
+    pub(crate) fn clip(&self, id: ClipId) -> Result<(&Track, &Clip), Error> {
+        self.tracks
+            .iter()
+            .find_map(|t| Some((t.as_ref(), t.clips.iter().find(|c| c.id == id)?)))
+            .ok_or(Error::UnknownClip(id))
+    }
+
+    /// Removes layers without clips. If no video is left, the lowest layer for it stays.
+    pub(crate) fn remove_empty_layers(&mut self) {
+        let has_video = |t: &Arc<Track>| t.kind == TrackKind::Video && !t.clips.is_empty();
+        let keep = if self.tracks.iter().any(has_video) {
+            None
+        } else {
+            self.lowest_video()
+        };
+        self.tracks
+            .retain(|t| !t.clips.is_empty() || Some(t.id) == keep);
+    }
+
+    /// The lowest layer for video.
+    pub(crate) fn lowest_video(&self) -> Option<TrackId> {
+        let mut videos = self.tracks.iter().filter(|t| t.kind == TrackKind::Video);
+        videos.next().map(|t| t.id)
     }
 
     /// Whether v0.1.0 could not read this.

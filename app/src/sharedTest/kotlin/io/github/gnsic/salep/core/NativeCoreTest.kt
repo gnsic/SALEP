@@ -145,7 +145,7 @@ class NativeCoreTest {
         assertFails("invalidCanvas") { NativeCore.projectCreate("Test", 25, 1, -2, 1080) }
         assertFails("invalidJson") { NativeCore.projectOpen(ByteArray(0)) }
         assertFails("invalidJson") { NativeCore.projectOpen(byteArrayOf(-1, -2)) }
-        assertFails("unsupportedSchema") { NativeCore.projectOpen("""{"schemaVersion":2}""".encodeToByteArray()) }
+        assertFails("unsupportedSchema") { NativeCore.projectOpen("""{"schemaVersion":3}""".encodeToByteArray()) }
 
         val project = edited()
         val before = project.snapshot()
@@ -275,6 +275,82 @@ class NativeCoreTest {
 
         assertEquals(0, NativeCore.resolveAudio(project, 1, 0, 5, out))
         assertFails("frameOutOfRange") { NativeCore.resolveAudio(project, 1, 5, 4, out) }
+    }
+
+    /** Ten frames of sound. */
+    private val sound = """{"kind":"audio","uri":"content://3","name":"c.m4a","durationUs":400000,"audioOriginUs":0}"""
+    private val image = """{"kind":"image","uri":"content://2","name":"b.png","width":540,"height":540}"""
+
+    private fun Long.addToLayer(media: String, frame: Long): Long =
+        NativeCore.assetAdd(this, media.encodeToByteArray(), LongArray(0), NativeCore.LAYER, frame)
+
+    /** Asset 4, track 5 and clip 6 are an image, and track 7 and clip 8 a text. */
+    private fun layered(): Long = edited().also {
+        assertEquals(4, it.addToLayer(image, 4))
+        it.apply(
+            """{"type":"addText","start":0,"text":{"text":"Hi\n🎬","font":"sans","size":100000,""" +
+                """"color":16777215,"align":"center"}}""",
+        )
+    }
+
+    @Test
+    fun layersAreResolvedOneByOne() {
+        val project = layered()
+        val out = LongArray(NativeCore.VIDEO_VALUES) { -7 }
+        assertTrue(project.snapshot(), """"text":{"text":"Hi\n🎬","font":"sans",""" in project.snapshot())
+
+        // The square image is as wide as the canvas.
+        assertEquals(NativeCore.VIDEO_IMAGE, NativeCore.resolveVideo(project, 5, 4, out))
+        assertArrayEquals(longArrayOf(4, 0, 0, 0, 420 * 256, 1080 * 256, 1080 * 256, 0, 160_000), out)
+        assertEquals(NativeCore.VIDEO_GAP, NativeCore.resolveVideo(project, 5, 3, out))
+        // The letters are a tenth of the canvas's width high.
+        assertEquals(NativeCore.VIDEO_TEXT, NativeCore.resolveVideo(project, 7, 0, out))
+        assertArrayEquals(longArrayOf(8, 108 * 256, 0, 0, 0, 1080 * 256, 1920 * 256, 0, 0), out)
+
+        assertEquals(11, project.also { it.apply("""{"type":"addToLayer","asset":2,"start":6}""") }.addToLayer(sound, 0))
+        val segments = LongArray(NativeCore.AUDIO_VALUES)
+        assertEquals(1, NativeCore.resolveAudio(project, 12, 0, 20, segments))
+        assertArrayEquals(longArrayOf(11, 0, 0, 19_200), segments)
+        assertTrue(project.snapshot(), """"tracks":[{"id":12,"kind":"audio",""" in project.snapshot())
+
+        // The second video, on track 9, covers everything from frame 6 on.
+        assertEquals(1, NativeCore.lowestVisible(project, 5))
+        assertEquals(9, NativeCore.lowestVisible(project, 6))
+        assertFails("frameOutOfRange") { NativeCore.lowestVisible(project, -1) }
+        assertFails("unknownProject") { NativeCore.lowestVisible(-1, 0) }
+    }
+
+    @Test
+    fun mediaOnlyGoesOnItsOwnLayers() {
+        val project = layered()
+        val before = project.snapshot()
+        assertFails("wrongLayer") {
+            NativeCore.assetAdd(project, image.encodeToByteArray(), LongArray(0), 1, 20)
+        }
+        assertFails("invalidTimestamps") {
+            NativeCore.assetAdd(project, image.encodeToByteArray(), timestamps, NativeCore.LAYER, 0)
+        }
+        assertFails("invalidJson") { project.addToLayer(image.replace("image", "other"), 0) }
+        assertFails("invalidVolume") { project.apply("""{"type":"setVolume","track":1,"volume":201}""") }
+        assertEquals(before, project.snapshot())
+    }
+
+    @Test
+    fun picturesFollowTheFingers() {
+        val project = layered()
+        val before = project.snapshot()
+        val out = LongArray(NativeCore.PICTURE_VALUES)
+        NativeCore.movePicture(project, 6, 54 * 256, 0, 500_000, 0, out)
+        val moved = longArrayOf(50_000, 0, 500_000, 324 * 256, 690 * 256, 540 * 256, 540 * 256)
+        assertArrayEquals(moved, out)
+        // Near the middle it snaps.
+        NativeCore.movePicture(project, 6, 54 * 256, 0, 500_000, 60 * 256, out)
+        assertArrayEquals(longArrayOf(0, 0, 500_000, 270 * 256, 690 * 256, 540 * 256, 540 * 256), out)
+
+        assertFails("unknownClip") { NativeCore.movePicture(project, 99, 0, 0, 1_000_000, 0, out) }
+        assertFails("invalidPlacement") { NativeCore.movePicture(project, 6, 0, 0, 0, 0, out) }
+        assertFails("bufferTooSmall") { NativeCore.movePicture(project, 6, 0, 0, 1, 0, LongArray(6)) }
+        assertEquals(before, project.snapshot())
     }
 
     @Test

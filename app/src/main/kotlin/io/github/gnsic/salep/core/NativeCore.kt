@@ -11,10 +11,15 @@ object NativeCore {
     /** Stands for "no playhead" in [snap] and [drag], "no clip" in [snap], and "no track" in [assetAdd]. */
     const val NONE = -1L
 
+    /** Stands for "the highest layer that is free, or a new one" in [assetAdd]. */
+    const val LAYER = -2L
+
     /** What [resolveVideo] returns. */
     const val VIDEO_GAP = 0
     const val VIDEO_PICTURE = 1
     const val VIDEO_MISSING = 2
+    const val VIDEO_IMAGE = 3
+    const val VIDEO_TEXT = 4
 
     /** How many values [resolveVideo] writes. */
     const val VIDEO_VALUES = 9
@@ -33,6 +38,9 @@ object NativeCore {
     /** How many values [filmstrip] writes for each thumbnail. */
     const val THUMBNAIL_VALUES = 4
 
+    /** How many values [movePicture] writes: offset across, offset down and scale, and then the rectangle. */
+    const val PICTURE_VALUES = 7
+
     init {
         System.loadLibrary("salep_jni")
     }
@@ -46,7 +54,9 @@ object NativeCore {
 
     /**
      * Returns the new asset's ID. Unless [track] is [NONE], a clip of it also goes where [place] says
-     * for [frame], in the same undo step.
+     * for [frame], in the same undo step. With [LAYER], it starts at [frame] on a layer that Rust chooses.
+     *
+     * Only a video has [timestampsUs]. For an image or sound they are empty.
      */
     external fun assetAdd(
         project: Long,
@@ -112,6 +122,24 @@ object NativeCore {
 
     /** Fills [out] and returns one of the `VIDEO_` values. */
     external fun resolveVideo(project: Long, track: Long, frame: Long, out: LongArray): Int
+
+    /** The ID of the lowest track that has to be drawn at [frame]. Videos can hide all that is below. */
+    external fun lowestVisible(project: Long, frame: Long): Long
+
+    /**
+     * Fills [out] with where the picture of a clip goes when fingers move it by [dx] and [dy] and make
+     * it [zoom] millionths as large. It snaps to the middle and the edges of the canvas if they are
+     * within [threshold]. All distances are in 1/256 canvas pixels.
+     */
+    external fun movePicture(
+        project: Long,
+        clip: Long,
+        dx: Long,
+        dy: Long,
+        zoom: Long,
+        threshold: Long,
+        out: LongArray,
+    )
 
     /** Returns the number of segments. If [out] is too small for them, it is not changed. */
     external fun resolveAudio(project: Long, track: Long, startFrame: Long, endFrame: Long, out: LongArray): Int

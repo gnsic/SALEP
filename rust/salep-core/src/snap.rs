@@ -86,11 +86,8 @@ pub(crate) fn drag(
     playhead: Option<Frame>,
     threshold: Frame,
 ) -> Result<(Frame, Span), Error> {
-    let (track, clip) = project
-        .tracks
-        .iter()
-        .find_map(|t| Some((t, t.clips.iter().find(|c| c.id == id)?)))
-        .ok_or(Error::UnknownClip(id))?;
+    let (track, clip) = project.clip(id)?;
+    let is_timed = track.kind.is_timed();
     let before = track.clips.iter().take_while(|c| c.id != id).last();
     let free_from = before.map_or(0, |c| c.end());
     let free_to = track
@@ -103,7 +100,12 @@ pub(crate) fn drag(
 
     let (places, length) = match grip {
         Grip::Clip => (free_places(track, id, clip.length), clip.length),
-        Grip::Start => (vec![(free_from.max(origin), clip.end() - 1)], 0),
+        Grip::Start => {
+            let first = if is_timed { origin } else { 0 };
+            (vec![(free_from.max(first), clip.end() - 1)], 0)
+        }
+        // Images and text go on for as long as there is room.
+        Grip::End if !is_timed => (vec![(clip.start + 1, free_to)], 0),
         Grip::End => {
             let usable = project.asset(clip.asset)?.check(timebase)? + clip.hold;
             (vec![(clip.start + 1, free_to.min(origin + usable))], 0)
@@ -134,7 +136,7 @@ pub(crate) fn drag(
         Grip::Start => Span {
             start: to,
             length: clip.end() - to,
-            source_in: to - origin,
+            source_in: if is_timed { to - origin } else { 0 },
         },
         Grip::End => Span {
             start: clip.start,
@@ -161,7 +163,7 @@ fn free_places(track: &Track, without: ClipId, length: Frame) -> Vec<(Frame, Fra
     places
 }
 
-/// Where a new clip of all of `asset` goes. In a gap it starts at `frame` and stops at the next
+/// Where a new clip of `asset` goes, as long as [`Asset::new_length`]. In a gap it starts at `frame` and stops at the next
 /// clip. Otherwise it goes after the last clip.
 pub(crate) fn place(
     track: &Track,
@@ -170,7 +172,7 @@ pub(crate) fn place(
     frame: Frame,
 ) -> Result<Span, Error> {
     check_frame(frame)?;
-    let usable = asset.check(timebase)?;
+    let usable = asset.new_length(timebase)?;
     let next = track.clips.iter().find(|c| c.start > frame);
     let (start, length) = match next {
         Some(next) if track.clip_at(frame).is_none() => (frame, usable.min(next.start - frame)),

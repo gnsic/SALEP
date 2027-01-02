@@ -113,8 +113,8 @@ class ProjectStore(private val root: File) {
  * but it has still happened: [state] is up to date and [save] can be tried again.
  *
  * Edits need one thread at a time. What only asks Rust something can be used from any thread:
- * [index], [resolveVideo], [resolveAudio], [sampleAt], [frameAtSample], [timecode], [snap], [drag],
- * [filmstrip] and [rulerStep].
+ * [index], [resolveVideo], [resolveAudio], [lowestVisible], [sampleAt], [frameAtSample], [timecode],
+ * [snap], [drag], [movePicture], [filmstrip] and [rulerStep].
  */
 class SavedProject internal constructor(
     val number: Int,
@@ -145,6 +145,19 @@ class SavedProject internal constructor(
         project.state()
     }
 
+    /**
+     * Adds media and a clip of it that starts at [frame] on the highest layer that is free there, or on
+     * a new one, as one edit. Only a video has an [index].
+     */
+    fun importToLayer(media: JSONObject, index: FrameIndex?, frame: Long) = edit {
+        val asset = project.import(media, index, NativeCore.LAYER, frame)
+        if (index != null) {
+            indexes[asset] = index
+            unsavedIndexes += asset
+        }
+        project.state()
+    }
+
     /** Adds another clip of [asset]: in the gap at [frame], or at the end if there is none. */
     fun insert(asset: Long, frame: Long) = edit { project.insert(state.track, asset, frame) }
 
@@ -167,6 +180,9 @@ class SavedProject internal constructor(
     fun resolveAudio(track: Long, start: Long, end: Long, out: LongArray): Int =
         project.resolveAudio(track, start, end, out)
 
+    /** The ID of the lowest track that has to be drawn at [frame]. */
+    fun lowestVisible(frame: Long): Long = project.lowestVisible(frame)
+
     /** The first audio sample of [frame]. */
     fun sampleAt(frame: Long): Long = project.sampleAt(frame)
 
@@ -179,6 +195,9 @@ class SavedProject internal constructor(
 
     fun drag(clip: Clip, grip: Grip, frame: Long, playhead: Long, threshold: Long): Landing =
         project.drag(clip, grip, frame, playhead, threshold)
+
+    fun movePicture(clip: Clip, dx: Long, dy: Long, zoom: Long, threshold: Long): PictureMove =
+        project.movePicture(clip, dx, dy, zoom, threshold)
 
     fun filmstrip(clip: Clip, from: Long, to: Long, atLeast: Long): List<Thumbnail> =
         project.filmstrip(clip, from, to, atLeast)
@@ -199,6 +218,7 @@ class SavedProject internal constructor(
         val known = state.assets.map { indexFile(it.id).name }
         indexFolder.listFiles { file -> file.name !in known }?.forEach { it.delete() }
         for (asset in state.assets) {
+            if (asset.kind != TrackKind.VIDEO) continue
             try {
                 val index = AtomicFile(indexFile(asset.id)).openRead().use(FrameIndex::read)
                 project.attachIndex(asset.id, index)

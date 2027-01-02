@@ -2,8 +2,8 @@
 //! What to draw and what to play at a given frame.
 
 use crate::error::Error;
-use crate::model::{Asset, AssetId, Project, Rotation, TrackId};
-use crate::placement::{Rect, place};
+use crate::model::{Asset, AssetId, Clip, ClipId, Project, Rotation, TrackId, TrackKind};
+use crate::placement::{Rect, place, text_size};
 use crate::snap::Span;
 use crate::time::{Frame, Timebase, audio_lead, check_frame, narrow};
 
@@ -26,6 +26,22 @@ pub enum VideoFrame {
         rect: Rect,
         /// The turn that makes the stored pixels upright.
         rotation: Rotation,
+        output_us: i64,
+    },
+    /// An upright image. It can be transparent.
+    Image {
+        asset: AssetId,
+        /// Where it goes.
+        rect: Rect,
+        output_us: i64,
+    },
+    /// The words of a clip.
+    Text {
+        clip: ClipId,
+        /// The height of the letters in 1/256 canvas pixels.
+        size: i64,
+        /// The lines are as wide as this, and in the middle of its height.
+        rect: Rect,
         output_us: i64,
     },
 }
@@ -70,10 +86,28 @@ pub(crate) fn video<'a>(
 ) -> Result<VideoFrame, Error> {
     check_frame(frame)?;
     let output_us = narrow(timebase.microseconds(frame))?;
-    let Some(clip) = project.track(track)?.clip_at(frame) else {
+    let track = project.track(track)?;
+    let Some(clip) = track.clip_at(frame).filter(|_| track.kind.is_picture()) else {
         return Ok(VideoFrame::Gap { output_us });
     };
+    let (width, height, rotation) = stored_size(project, clip)?;
+    let rect = place(project.canvas, width, height, rotation, &clip.placement)?;
+    if let Some(text) = &clip.text {
+        return Ok(VideoFrame::Text {
+            clip: clip.id,
+            size: text_size(project.canvas, text.size, &clip.placement)?,
+            rect,
+            output_us,
+        });
+    }
     let asset = project.asset(clip.asset)?;
+    if track.kind == TrackKind::Image {
+        return Ok(VideoFrame::Image {
+            asset: asset.id,
+            rect,
+            output_us,
+        });
+    }
     let missing = VideoFrame::Missing {
         asset: asset.id,
         output_us,
@@ -93,16 +127,43 @@ pub(crate) fn video<'a>(
         asset: asset.id,
         source_frame: i64::try_from(position).map_err(|_| Error::FrameOutOfRange)?,
         source_us: us + asset.origin_us,
-        rect: place(
-            project.canvas,
-            asset.width,
-            asset.height,
-            asset.rotation,
-            &clip.placement,
-        )?,
-        rotation: asset.rotation,
+        rect,
+        rotation,
         output_us,
     })
+}
+
+/// The stored width and height of a clip's picture, and the turn that makes it upright. A text
+/// is as large as the canvas.
+pub(crate) fn stored_size(project: &Project, clip: &Clip) -> Result<(u32, u32, Rotation), Error> {
+    if clip.text.is_some() {
+        let canvas = project.canvas;
+        return Ok((canvas.width, canvas.height, Rotation::None));
+    }
+    let asset = project.asset(clip.asset)?;
+    Ok((asset.width, asset.height, asset.rotation))
+}
+
+/// The lowest track that has to be drawn. Only a video can hide what is below it, because
+/// images and text can be transparent.
+pub(crate) fn lowest_visible<'a>(
+    project: &Project,
+    timebase: Timebase,
+    index: impl Fn(AssetId) -> Option<&'a [i64]>,
+    frame: Frame,
+) -> Result<TrackId, Error> {
+    check_frame(frame)?;
+    for track in project.tracks.iter().rev() {
+        if track.kind != TrackKind::Video {
+            continue;
+        }
+        let shown = video(project, timebase, &index, track.id, frame)?;
+        if matches!(shown, VideoFrame::Picture { rect, .. } if rect.covers(project.canvas)) {
+            return Ok(track.id);
+        }
+    }
+    let mut pictures = project.tracks.iter().filter(|t| t.kind.is_picture());
+    pictures.next().map(|t| t.id).ok_or(Error::InvalidLayers)
 }
 
 /// The thumbnails of a clip that are in view from `from` up to but not including `to`.
@@ -175,7 +236,11 @@ pub(crate) fn audio(
     if end < start {
         return Err(Error::FrameOutOfRange);
     }
-    let clips = &project.track(track)?.clips;
+    let track = project.track(track)?;
+    if !track.kind.is_timed() {
+        return Ok(());
+    }
+    let clips = &track.clips;
     let first = clips.partition_point(|c| c.end() <= start);
     for clip in clips.iter().skip(first).take_while(|c| c.start < end) {
         let asset = project.asset(clip.asset)?;
