@@ -48,7 +48,7 @@ Dependencies point one way: `ui` → `media` → `core` → `salep-jni` → `sal
 
 ### 2.1 Timebase
 
-The timebase is a reduced fraction, chosen when the project is created:
+The timebase is the project's frame rate, a reduced fraction. It is chosen when the project is created and can be changed later (section 2.6):
 
 | Label | Fraction | Label | Fraction |
 |---|---|---|---|
@@ -57,11 +57,11 @@ The timebase is a reduced fraction, chosen when the project is created:
 | 25 | 25/1 | 59.94 | 60000/1001 |
 | 29.97 | 30000/1001 | 60 | 60/1 |
 
-It is locked: no command changes it, and Rust rejects any other value.
+Rust rejects any other value.
 
 ### 2.2 Everything is a whole number of project frames
 
-Timeline positions, clip lengths and offsets into source media are all stored as integer project frames. A cut between frames is not rejected; it cannot be written down. This is safe because the timebase never changes.
+Timeline positions, clip lengths and offsets into source media are all stored as integer project frames. A cut between frames is not rejected; it cannot be written down. All frame numbers of a project count in its one timebase. `setTimebase` is the only command that changes it, and it converts all of them in the same step.
 
 ### 2.3 Conversions
 
@@ -121,6 +121,35 @@ audioLead     = ((audioOriginUs - originUs) * 48_000).div_euclid(1_000_000)
 Rust applies this offset inside `resolveAudio`. Kotlin only fetches the sample numbers it is given and never compares audio and video timestamps itself.
 
 **Splits are seamless.** Splitting or trimming a clip changes neither `sourceIn - start` nor `audioLead`, so a split you don't move leaves the audio bit-identical: decoding simply goes on. Calculating each clip's audio start separately would instead cause a one-sample jump at about a third of split points at 29.97 and 59.94 fps.
+
+### 2.6 Changing the frame rate
+
+`setTimebase` moves every cut to the nearest frame of the new rate. Exactly between two frames, the later one wins:
+
+```
+convert(n) = floor(n * new / old + 1/2)        new and old are frames per second
+
+start'    = convert(start)
+end'      = convert(start + length)
+origin'   = convert(start - sourceIn)          where the first frame of the media would be
+length'   = end' - start'
+sourceIn' = start' - origin'
+```
+
+It is calculated exactly, in `i128` with `div_euclid`, and from the absolute frame number as in section 2.3.
+
+- **No drift:** every cut is at most half a new frame from where it was, however long the project is.
+- **No new gaps:** clips that touch share an edge, and an edge has only one result.
+- **In sync:** picture and sound both depend only on `sourceIn - start` (sections 2.4 and 2.5), so they move together.
+- **Splits stay seamless:** the parts of a split clip have the same origin. Converting `sourceIn` or `length` instead would give them different ones.
+
+**The last picture can be held.** The last frame of a clip can reach past the end of its media, because only its sampling point has to be before the end. At a new rate, that rest can be a frame or two of its own. Leaving them out would show black at about one in five cuts between whole videos. A clip therefore has a `hold`: the number of frames that it may go on after its media. They show its last picture, in silence. Only `setTimebase` sets it.
+
+**There and back:** a faster rate and back gives exactly the same project. A slower rate has fewer places for a cut, so afterwards a cut can be a frame from where it was. Undo is always exact.
+
+**Refused:** a rate at which a clip would have no frame left, or an asset would have no usable length. A clip never disappears silently.
+
+The app moves the playhead with the same formula, so it stays on its cut.
 
 ## 3. Canvas
 
@@ -196,9 +225,11 @@ Preview, filmstrip and export all use this path. M3 tests it with clips tagged 0
 - `width` and `height` are the stored size, before `rotation`. See section 3.1.
 - `durationUs` is the length of the video track.
 
+**Clip fields:** `hold` comes after `sourceIn`, and only if it is not 0 (section 2.6). v0.1.0 does not know it.
+
 **Always true, checked after every command and on open:**
 - Clips on a track are sorted by `start` and never overlap.
-- `start >= 0`, `length >= 1`, `sourceIn >= 0`, and `sourceIn + length` fits within the asset.
+- `start >= 0`, `length >= 1`, `sourceIn >= 0`, `hold >= 0`, and `sourceIn + length` fits within the asset's usable length plus `hold`.
 - IDs are unique and come from `nextId`, never from random values.
 - `nextId` **does not go back on undo**. Otherwise a new asset could reuse an undone asset's ID and show its cached thumbnails.
 
@@ -217,6 +248,7 @@ The model supports several tracks. v0.1.0 creates one.
 | `rippleDelete` | Removes a clip and moves later clips on its track earlier by its length. Gaps that were already there stay. |
 | `rename` | Changes the project's name |
 | `setCanvas` | Changes width and height |
+| `setTimebase` | Changes the frame rate, and moves every cut to its nearest frame (section 2.6) |
 | `setPlacement` | Changes one clip's placement |
 
 - A command applies fully, or returns a typed error and changes nothing. Overlaps are errors; SALEP never overwrites a clip silently.
@@ -249,7 +281,7 @@ Snap targets are frame 0, the playhead and every clip edge except those of the c
 **A drag only shows what it can do.** While a finger holds a clip, `drag` snaps in the same way, but only to places where the edit works. If there is none near enough, it takes the nearest place that does:
 
 - A moved clip goes to the nearest gap that it fits in. There is always room after the last clip.
-- A trimmed edge stops at the next clip, at the end of the media, or when one frame is left.
+- A trimmed edge stops at the next clip, at the end of the media and its `hold`, or when one frame is left.
 
 So the clip on the screen is always where it will be, and the command on release never fails. Of two places that are equally near, the earlier one wins.
 
@@ -297,11 +329,12 @@ One Kotlin object, `io.github.gnsic.salep.core.NativeCore`, declares every `exte
 | `resolveAudio(handle, track, startFrame, endFrame, out)` | Segment count; fills `out` if it is large enough for all of them |
 | `sampleAt(handle, frame)` | The first audio sample of a frame (section 2.3) |
 | `frameAtSample(handle, sample)` | The frame to show while that sample is heard: the last one that starts at or before it |
+| `frameFrom(fromNum, fromDen, toNum, toDen, frame)` | The nearest frame at another frame rate (section 2.6). It needs no project, because the playhead has to move after the rate has changed. |
 | `timecode(handle, frame)` | `HH:MM:SS:FF`, non-drop |
 
 All JSON crosses as UTF-8 bytes, because JNI strings store emoji differently.
 
-**State** is JSON: the project plus its length in frames, a revision number, whether undo and redo are available, and, for each asset, its usable length, its upright size and whether its timestamp table is attached. A command looks like `{"type":"split","clip":3,"at":120}`.
+**State** is JSON: the project plus its length in frames, a revision number, whether undo and redo are available and whether they change the frame rate, and, for each asset, its usable length, its upright size and whether its timestamp table is attached. A command looks like `{"type":"split","clip":3,"at":120}`.
 
 **Per-frame calls** fill a reused `LongArray`, so playback allocates nothing:
 - `resolveVideo`: asset ID, source frame index, source timestamp in the file, x, y, width and height in 1/256 canvas pixels, rotation, and output timestamp. The rectangle is for the upright picture (section 3.1). The status says whether the frame is a picture, a gap or missing media.
@@ -329,12 +362,12 @@ All JSON crosses as UTF-8 bytes, because JNI strings store emoji differently.
 - **Filmstrip:** thumbnails are cached in memory by asset, source frame and height. The spacing between them is the smallest power of two of frames that fits a thumbnail, down to one per frame at full zoom. Visible thumbnails decode first, and requests that scroll off screen are cancelled, even halfway through decoding. Each one shows exactly its source frame, with the same decoder and renderer as the preview. Until it is ready, its place stays grey.
 - **Where thumbnails are:** they are counted from the start of the media, not of the clip. Moving, trimming or splitting a clip therefore reuses them, and zooming out keeps every other one. Only the first can be in between: it shows the clip's first frame, never one that was trimmed away.
 - **Decoders:** phones have few, so the filmstrip frees its own after two seconds without work.
-- **Timeline:** the playhead stays in the middle and the clips move under it, so zooming always stays on the current frame. `TimelineView` turns pixels into frames and back, and nothing else does. A drag from the side of the screen edits; it is never Android's gesture for going back.
+- **Timeline:** the playhead stays in the middle and the clips move under it, so zooming always stays on the current frame. When the frame rate changes, clips keep their width on the screen. `TimelineView` turns pixels into frames and back, and nothing else does. A drag from the side of the screen edits; it is never Android's gesture for going back.
 - **Audio:** `SoundReader` decodes a source with `MediaCodec` and turns it into 48 kHz stereo with a small built-in resampler. `SoundRenderer` asks Rust which samples a frame needs and fills the rest with silence. Playback and export share it.
 - **Sound positions:** they count from the first stored sample, so the decoder is told not to cut off the encoder's lead-in. Each resampled value depends only on its position, never on where reading started. Going on reads on without a seek. After a jump, decoding starts 0.2 seconds early, because a decoder's first samples are not the real ones.
 - **Invented noise:** AAC files can leave out noise above a few kHz, and the decoder makes up its own. Decoding from the start gives the same noise every time; decoding after a jump gives the right samples with other noise. Export therefore has to use a new `SoundRenderer`.
 - **Playback:** `AudioTrack` is the clock. It says which sample is heard, and Rust says which frame that is. `Preview` draws that frame, goes on decoding without seeking, and leaves out frames that come too late. If the sound runs dry, time stands still, so sound and picture never drift apart. `AudioTrack` holds half a second of sound, enough to open the next video while this one is heard.
-- **Editing during playback:** playback goes on with the new clips. Up to half a second of the old sound is still heard; after a split it is the same sound. Scrolling, dragging, stepping and seeking pause it, because a finger and the sound cannot both say where the playhead is.
+- **Editing during playback:** playback goes on with the new clips. Up to half a second of the old sound is still heard; after a split it is the same sound. Scrolling, dragging, stepping and seeking pause it, because a finger and the sound cannot both say where the playhead is. Changing the frame rate pauses too, also by undo or redo, because playback counts frames.
 - **No garbage:** SALEP's own code makes no object for a frame. Android's `MediaCodec` makes a few small ones for each buffer, which an app cannot prevent. Android 17 also makes one for every task that is posted to a thread, and the preview posts one per frame.
 - **Good manners:** playback pauses when the app is left, a call comes in, another app plays, or headphones are pulled out. None of this needs a permission.
 - **Export:** H.264 and AAC in MP4, written straight to the file you choose. It uses the same renderer classes as the preview, but with a new `SoundRenderer`, because a used one would add other noise. **Export never drops a frame**; it waits for each one, and checks that the encoder gives back every picture with the time that Rust gave it. If a frame can't be shown, the export stops and the playhead goes there. It opens every video before it starts, so a missing one is not noticed only at the end.
