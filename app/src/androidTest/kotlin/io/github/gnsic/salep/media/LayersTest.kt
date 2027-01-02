@@ -3,24 +3,31 @@ package io.github.gnsic.salep.media
 
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.SurfaceTexture
 import android.media.ExifInterface
 import android.net.Uri
 import android.opengl.GLES30
 import android.util.Log
+import android.view.Surface
 import io.github.gnsic.salep.core.Align
 import io.github.gnsic.salep.core.Canvas
 import io.github.gnsic.salep.core.Clip
 import io.github.gnsic.salep.core.Command
+import io.github.gnsic.salep.core.Curve
 import io.github.gnsic.salep.core.Font
 import io.github.gnsic.salep.core.Gesture
 import io.github.gnsic.salep.core.Placement
 import io.github.gnsic.salep.core.ProjectStore
+import io.github.gnsic.salep.core.Property
 import io.github.gnsic.salep.core.SavedProject
 import io.github.gnsic.salep.core.Text
 import io.github.gnsic.salep.core.Timebase
 import java.io.File
 import java.nio.ByteBuffer
 import kotlin.math.abs
+import kotlin.math.sqrt
+import kotlin.random.Random
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -309,5 +316,179 @@ class LayersTest {
             assertArrayEquals(moved, draw(5).toBytes())
             assertNull(renderer.problem)
         }
+    }
+
+    private fun place(clip: Clip, scale: Int = 1_000_000, angle: Int = 0, x: Int = 0, y: Int = 0) {
+        project.apply(Command.setPlacement(clip.id, Placement(fills = false, x, y, scale, angle)))
+    }
+
+    /** Keeps the picture as it is there, and lets [change] set it at another frame. */
+    private fun animate(clip: Clip, from: Long, to: Long, vararg properties: Property, gesture: Gesture, curve: Curve) {
+        for (property in properties) project.apply(Command.addKey(clip.id, from, property))
+        project.apply(Command.drop(project.movePicture(clip, to, gesture, threshold = 0)))
+        for (property in properties) project.apply(Command.setCurve(clip.id, from, property, curve))
+    }
+
+    private fun near(a: List<Int>, b: List<Int>, most: Int) = (0..2).all { abs(a[it] - b[it]) <= most }
+
+    /** At half turns and quarter turns, every pixel has to be one of the upright picture. */
+    @Test
+    fun turnedPicturesAreTheSamePicture() {
+        val video = addVideo()
+        val upright = draw(5)
+        place(video, angle = 180_000)
+        val turned = draw(5)
+        // The corners have different colours, so a mirrored picture would not pass. The rows below the
+        // picture in the decoder's memory must not show at its edge.
+        val wrong = upright.places { true }.filter { (x, y) -> !near(upright.at(x, y), turned.at(319 - x, 179 - y), 2) }
+        assertEquals("half a turn", emptyList<Any>(), wrong)
+        place(video, angle = 360_000)
+        assertTrue("a whole turn", draw(5).let { all -> upright.places { true }.all { (x, y) -> near(upright.at(x, y), all.at(x, y), 2) } })
+
+        project.apply(Command.delete(video.id, closeGap = false))
+        val flag = addImage(png("flag.png", 64, 32) { x, y -> if (x < 32) Color.RED else if (y < 16) Color.GREEN else Color.BLUE })
+        place(flag, scale = 200_000, angle = 90_000)
+        val seen = draw()
+        assertEquals("its left side is on top", listOf(255, 0, 0), seen.at(160, 70))
+        assertEquals("its top is on the right", listOf(0, 255, 0) to listOf(0, 0, 255), seen.at(170, 110) to seen.at(150, 110))
+        assertEquals("32 by 64 pixels", 32 * 64, seen.places { it.max() > 128 }.size)
+    }
+
+    /** The edge fades over one pixel, and nowhere else. */
+    @Test
+    fun onlyTurnedAndMovingEdgesAreSoft() {
+        val white = addImage(png("white.png", 320, 180) { _, _ -> Color.WHITE })
+        fun grey(pixels: Pixels) = pixels.places { it[0] in 1..254 }
+        place(white, scale = 500_000, x = 3_000)
+        assertEquals("a picture between two pixels is sharp", emptyList<Any>(), grey(draw()))
+
+        place(white, scale = 500_000, angle = 45_000)
+        val turned = draw()
+        for ((x, y) in turned.places { true }) {
+            val (right, down) = x + 0.5 - 160 to y + 0.5 - 90
+            // How far it is from the nearest edge, measured along the sides of the picture.
+            val inside = minOf(80 - abs(right + down) * sqrt(0.5), 45 - abs(down - right) * sqrt(0.5))
+            if (inside > 0.5) assertEquals("$x, $y", 255, turned.at(x, y)[0])
+            if (inside < -0.5) assertEquals("$x, $y", 0, turned.at(x, y)[0])
+        }
+        // 160 by 90 pixels, however they are cut.
+        val area = turned.places { it[0] > 0 }.sumOf { (x, y) -> turned.at(x, y)[0] } / 255.0
+        assertEquals("the area", 160.0 * 90, area, 40.0)
+        assertTrue("the edge is soft", grey(turned).size in 400..1_100)
+
+        // A picture that moves has soft edges all the time, so that it doesn't jump from pixel to pixel.
+        place(white, scale = 500_000)
+        animate(white, 0, 30, Property.POSITION, gesture = Gesture(dx = 30 * 64, dy = 0), curve = Curve.Linear)
+        assertEquals("on whole pixels", emptyList<Any>(), grey(draw(0)))
+        for (frame in 1L..4L) {
+            val part = (frame * 64).toInt()
+            assertTrue("a quarter of a pixel in every frame", near(List(3) { 255 - if (part == 256) 255 else part }, draw(frame).at(80, 90), 3))
+            assertTrue(near(List(3) { minOf(part, 255) }, draw(frame).at(240, 90), 3))
+        }
+    }
+
+    /**
+     * Where a soft video ends, there is nothing but the video and what is below it: no rows from the
+     * decoder's memory, and nothing darker than both. The next video is not blended at all.
+     */
+    @Test
+    fun softVideosLeaveNoTraces() {
+        val video = addVideo()
+        val yellow = draw(5).at(310, 170)
+        addImage(png("white.png", 320, 180) { _, _ -> Color.WHITE })
+        project.apply(Command.moveTrack(project.state.trackOf(video.id)!!.id, up = true))
+        place(video, scale = 500_000, angle = 30_000)
+        val seen = draw(5)
+        assertFalse("blending is off again", GLES30.glIsEnabled(GLES30.GL_BLEND))
+        // The lower right corner, 80 pixels to the right and 45 down before the turn.
+        val (x, y) = (160 + 80 * 0.8660 - 45 * 0.5).toInt() to (90 + 80 * 0.5 + 45 * 0.8660).toInt()
+        for (down in -8..8) for (right in -8..8) {
+            val color = seen.at(x + right, y + down)
+            assertTrue("$color at $right, $down", (0..2).all { color[it] >= yellow[it] - 30 })
+        }
+
+        val second = addVideo("bframes")
+        place(second, scale = 400_000)
+        val both = draw(5)
+        project.apply(Command.delete(video.id, closeGap = false))
+        val alone = draw(5)
+        for ((right, down) in both.places { true }.filter { (x, y) -> x in 98..221 && y in 56..123 }) {
+            assertEquals("the sharp video at $right, $down", alone.at(right, down), both.at(right, down))
+        }
+    }
+
+    /** Some decoders keep a picture in a larger memory. What is around it there must not show at an edge. */
+    @Test
+    fun softEdgesShowNothingFromOutsideThePicture() {
+        val names = IntArray(1).also { GLES30.glGenTextures(1, it, 0) }
+        val memory = SurfaceTexture(names[0]).apply { setDefaultBufferSize(64, 64) }
+        val surface = Surface(memory)
+        // White with black all around it.
+        surface.lockCanvas(null).let { paper ->
+            paper.drawColor(Color.BLACK)
+            paper.drawRect(16f, 16f, 48f, 48f, Paint().apply { color = Color.WHITE })
+            surface.unlockCanvasAndPost(paper)
+        }
+        memory.updateTexImage()
+        // As Android does it, one pixel less than the picture on every side.
+        val (part, from) = 30 / 64f to 17 / 64f
+        val crop = floatArrayOf(part, 0f, 0f, 0f, 0f, part, 0f, 0f, 0f, 0f, 1f, 0f, from, from, 0f, 1f)
+        renderer.canvas.begin(canvas)
+        GLES30.glClearColor(1f, 1f, 1f, 1f)
+        GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
+        val spot = CanvasRenderer.Spot()
+        val (sin, cos) = (1L shl 29) to 929_887_697L
+        // So small that half a pixel of the canvas is several pixels in that memory.
+        for (at in 0..9) {
+            spot.around(x = (20L + 25 * at) * 256 + 25 * at, y = 80 * 256, width = 8 * 256, height = 8 * 256, sin, cos)
+            renderer.canvas.drawSoft(names[0], crop, 90 * (at % 4), spot)
+        }
+        assertEquals("only white", emptyList<Any>(), read(renderer).places { it.min() < 253 })
+        surface.release()
+        memory.release()
+        GLES30.glDeleteTextures(1, names, 0)
+    }
+
+    /** A moving text is written once, never larger than a texture can be, and then made larger. */
+    @Test
+    fun movingTextsStaySmallAndSmooth() {
+        val text = addText(words("Two lines of words", size = 200_000))
+        fun rows(pixels: Pixels) = pixels.places { it.max() > 128 }.map { it.second }.let { it.max() - it.min() }
+        val before = draw()
+        place(text, scale = 500_000)
+        val half = rows(draw())
+        place(text)
+        animate(text, 0, 20, Property.SCALE, gesture = Gesture(0, 0, zoom = 500_000), curve = Curve.Linear)
+        assertEquals("the same size as before", rows(before).toDouble(), rows(draw(0)).toDouble(), 2.0)
+        assertEquals("half as large", half.toDouble(), rows(draw(20)).toDouble(), 2.0)
+        val sizes = (0L..20L).map { rows(draw(it)) }
+        assertTrue("$sizes", sizes.zipWithNext().all { (a, b) -> a - b in -1..6 })
+
+        // The largest picture there is, with a curve that goes beyond it.
+        animate(text, 20, 40, Property.SCALE, gesture = Gesture(0, 0, zoom = 200_000_000), curve = Curve.Bezier(340, 1_560, 640, 1_000))
+        for (frame in listOf(20L, 25L, 32L, 40L)) draw(frame)
+        assertNull(renderer.problem)
+        assertEquals("the largest text is still small enough", half.toDouble(), rows(draw(20)).toDouble(), 3.0)
+    }
+
+    /**
+     * Preview jumps, and an export goes from frame to frame with a renderer of its own. Both have to draw
+     * the same pixels, whatever was drawn before.
+     */
+    @Test
+    fun animatedFramesDependOnNothingElse() {
+        val video = addVideo()
+        val smooth = Curve.Bezier(420, 0, 580, 1_000)
+        animate(video, 0, 40, Property.POSITION, Property.SCALE, Property.ANGLE, gesture = Gesture(9_000, -5_000, 600_000, 75_000), curve = smooth)
+        val image = addImage(png("disc.png", 90, 90) { x, y -> if (Math.hypot(x - 45.0, y - 45.0) < 45) Color.RED else 0 }, scale = 400_000)
+        animate(image, 5, 35, Property.POSITION, Property.ANGLE, gesture = Gesture(-20_000, 3_000, turn = 720_000), curve = Curve.Bezier(340, 1_560, 640, 1_000))
+        val text = addText(words())
+        // While it is still, it is written in the same size, but for whole pixels.
+        draw(0)
+        animate(text, 0, 30, Property.POSITION, Property.ANGLE, gesture = Gesture(0, 9_000, turn = -20_000), curve = smooth)
+        val frames = 0L..45L
+        val inOrder = FrameRenderer(Fixtures.context).use { export -> frames.map { draw(it, with = export).toBytes() } }
+        assertTrue("it moves", inOrder.zipWithNext().take(30).none { (a, b) -> a.contentEquals(b) })
+        for (frame in frames.shuffled(Random(7))) assertSame("frame $frame", inOrder[frame.toInt()], draw(frame).toBytes())
     }
 }

@@ -16,6 +16,7 @@ import androidx.core.graphics.withScale
 import androidx.core.net.toUri
 import io.github.gnsic.salep.core.Align
 import io.github.gnsic.salep.core.Asset
+import io.github.gnsic.salep.core.Canvas
 import io.github.gnsic.salep.core.Font
 import io.github.gnsic.salep.core.Text
 import java.io.Closeable
@@ -30,8 +31,11 @@ import kotlin.math.roundToLong
  * [Egl] context.
  */
 class Stills(private val context: Context) : Closeable {
-    /** Either an image with its [asset], or a [text] in a [size], with lines as wide as [lines]. */
-    private class Still(val asset: Long, val text: Text?, val size: Long, val lines: Long) {
+    /**
+     * Either an image with its [asset], or a [text] in a [size], with lines as wide as [lines]. OpenGL can
+     * draw one that [isScaled] in any size up to that.
+     */
+    private class Still(val asset: Long, val text: Text?, val size: Long, val lines: Long, val isScaled: Boolean) {
         var texture = 0
         var bytes = 0
 
@@ -60,23 +64,49 @@ class Stills(private val context: Context) : Closeable {
 
     /** Draws an image as it fits in the rectangle. Throws [VideoException] if it can't be read. */
     fun drawImage(canvas: CanvasRenderer, asset: Asset, x: Long, y: Long, width: Long, height: Long) {
-        val still = find(asset.id, null, 0, 0) ?: add(Still(asset.id, null, 0, 0)) {
-            ImageFile.decode(context, asset.uri.toUri(), largestSide)
-        }
-        canvas.drawStill(still.texture, x, y, width, height)
+        canvas.drawStill(image(asset).texture, x, y, width, height)
     }
+
+    /** Draws an image that is turned or moves. */
+    fun drawSoftImage(canvas: CanvasRenderer, asset: Asset, at: CanvasRenderer.Spot) =
+        canvas.drawStillSoft(image(asset).texture, at)
+
+    private fun image(asset: Asset): Still = find(asset.id, null, 0, 0, isScaled = true)
+        ?: add(Still(asset.id, null, 0, 0, isScaled = true)) { ImageFile.decode(context, asset.uri.toUri(), largestSide) }
 
     /**
      * Draws [text] with letters that are [size] high, in the middle of the height of a rectangle. Its
      * lines are as wide as the rectangle. All numbers are in 1/256 canvas pixels.
      */
     fun drawText(canvas: CanvasRenderer, text: Text, size: Long, x: Long, y: Long, width: Long, height: Long) {
-        val still = find(0, text, size, width) ?: Still(0, text, size, width).let { new -> add(new) { write(new, text) } }
+        val still = text(text, size, width, isScaled = false)
         // On whole pixels, letters are as sharp as they can be.
         val left = Math.floorDiv(x + still.left + UNITS / 2, UNITS) * UNITS
         val top = Math.floorDiv(y + height / 2 + still.top + UNITS / 2, UNITS) * UNITS
         canvas.drawStill(still.texture, left, top, still.width, still.height)
     }
+
+    /**
+     * Draws [text] when it is turned or moves. It is written only once, as [largest] as its letters get on
+     * the canvas [on], and OpenGL makes it smaller. Another bitmap for every frame would make it stutter.
+     * [at] has the middle of its rectangle, and gets where the letters are.
+     */
+    fun drawSoftText(canvas: CanvasRenderer, text: Text, size: Long, largest: Long, on: Canvas, at: CanvasRenderer.Spot) {
+        // A text that Rust has not placed yet, because fingers move it, can be larger than it will be.
+        val written = maxOf(size, largest)
+        // The lines are as wide as the canvas. This must not depend on the rounded size of one frame.
+        val lines = (written * (on.width * 1_000_000.0 / (text.size.toDouble() * minOf(on.width, on.height)))).roundToLong()
+        val still = text(text, written, lines, isScaled = true)
+        val smaller = size.toDouble() / written
+        at.box(
+            (still.left - lines / 2.0) * smaller, still.top * smaller,
+            still.width * smaller, still.height * smaller,
+        )
+        canvas.drawStillSoft(still.texture, at)
+    }
+
+    private fun text(text: Text, size: Long, lines: Long, isScaled: Boolean): Still = find(0, text, size, lines, isScaled)
+        ?: Still(0, text, size, lines, isScaled).let { new -> add(new) { write(new, text) } }
 
     override fun close() {
         for (still in stills) delete(still)
@@ -85,10 +115,13 @@ class Stills(private val context: Context) : Closeable {
     }
 
     /** Runs for every frame, so it makes no iterator. */
-    private fun find(asset: Long, text: Text?, size: Long, lines: Long): Still? {
+    private fun find(asset: Long, text: Text?, size: Long, lines: Long, isScaled: Boolean): Still? {
         for (at in stills.indices) {
             val still = stills[at]
-            if (still.asset == asset && still.size == size && still.lines == lines && still.text == text) {
+            if (
+                still.asset == asset && still.size == size && still.lines == lines && still.isScaled == isScaled &&
+                still.text == text
+            ) {
                 still.usedIn = frame
                 return still
             }
@@ -99,15 +132,15 @@ class Stills(private val context: Context) : Closeable {
     private fun add(still: Still, make: () -> Bitmap): Still {
         val bitmap = make()
         try {
-            // The smaller copies of an image take another third.
-            still.bytes = bitmap.allocationByteCount + if (still.text == null) bitmap.allocationByteCount / 3 else 0
+            // The smaller copies take another third.
+            still.bytes = bitmap.allocationByteCount + if (still.isScaled) bitmap.allocationByteCount / 3 else 0
             while (bytes + still.bytes > MOST_BYTES) {
                 val oldest = stills.filter { it.usedIn != frame }.minByOrNull { it.usedIn } ?: break
                 stills.remove(oldest)
                 bytes -= oldest.bytes
                 delete(oldest)
             }
-            still.texture = upload(bitmap, isImage = still.text == null)
+            still.texture = upload(bitmap, still.isScaled)
         } finally {
             bitmap.recycle()
         }
@@ -117,19 +150,19 @@ class Stills(private val context: Context) : Closeable {
         return still
     }
 
-    private fun upload(bitmap: Bitmap, isImage: Boolean): Int {
+    private fun upload(bitmap: Bitmap, isScaled: Boolean): Int {
         GLES30.glGenTextures(1, names, 0)
         val texture = names[0]
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texture)
         // A photo is often much larger than the canvas. Without smaller copies it would flicker.
-        val smaller = if (isImage) GLES30.GL_LINEAR_MIPMAP_LINEAR else GLES30.GL_LINEAR
+        val smaller = if (isScaled) GLES30.GL_LINEAR_MIPMAP_LINEAR else GLES30.GL_LINEAR
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, smaller)
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
         GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, bitmap, 0)
-        if (isImage) GLES30.glGenerateMipmap(GLES30.GL_TEXTURE_2D)
+        if (isScaled) GLES30.glGenerateMipmap(GLES30.GL_TEXTURE_2D)
         val error = GLES30.glGetError()
         if (error != GLES30.GL_NO_ERROR) {
             GLES30.glDeleteTextures(1, names, 0)
