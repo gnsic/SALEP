@@ -55,7 +55,10 @@ def bounds(node):
 
 
 def named(node, name):
-    return name in (node.get("text"), node.get("content-desc"))
+    if name in (node.get("text"), node.get("content-desc")):
+        return True
+    # The file picker shows images without their names, and only describes them: name, size, date.
+    return "documentsui" in node.get("package", "") and node.get("content-desc", "").startswith(f"{name}, ")
 
 
 def find(name, screen):
@@ -550,7 +553,11 @@ def main(apk, pictures):
     tap("Undo")
     wait(clip, gone=[f"Clip 2, {file}"])
 
-    # A title, an image and a song, each on a layer of its own.
+    # A title, an image and a song, each on a layer of its own. The project opens at its start.
+    kill()
+    start()
+    tap("Beach trip")
+    wait("00:00:00:00", clip)
     tap("Add layer")
     screen = wait("Video", "Image", "Sound", "Text")
     check_touch_targets("the window for a new layer", screen)
