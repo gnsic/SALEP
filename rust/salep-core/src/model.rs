@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::Error;
 use crate::placement::Placement;
-use crate::time::{Frame, MAX_FRAME, Timebase, check_frame};
+use crate::time::{Frame, MAX_FRAME, Timebase, check_frame, narrow};
 
 macro_rules! id {
     ($(#[$doc:meta])* $name:ident) => {
@@ -198,14 +198,46 @@ pub struct Clip {
     pub length: Frame,
     /// Frames skipped at the start of the media.
     pub source_in: Frame,
+    /// How many frames it may go on after its media has ended. The last picture stays, in
+    /// silence. Only a change of the frame rate makes this, see [`Clip::change_rate`].
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub hold: Frame,
     /// Where its picture goes.
     pub placement: Placement,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // Serde passes a reference.
+fn is_zero(frames: &Frame) -> bool {
+    *frames == 0
 }
 
 impl Clip {
     /// The first frame after the clip.
     pub fn end(&self) -> Frame {
         self.start + self.length
+    }
+
+    /// Section 2.6: the same clip on the nearest frames of another rate. `usable` is the usable
+    /// length of its asset at the new rate.
+    ///
+    /// Clips that touch share an edge, and the parts of a clip that was split share an origin.
+    /// Converting those, and not the length or `source_in`, keeps both together.
+    pub(crate) fn change_rate(
+        &mut self,
+        old: Timebase,
+        new: Timebase,
+        usable: Frame,
+    ) -> Result<(), Error> {
+        let convert = |frame| narrow(new.frame_from(old, frame));
+        let (start, end) = (convert(self.start)?, convert(self.end())?);
+        let origin = convert(self.start - self.source_in)?;
+        self.start = start;
+        self.length = end - start;
+        self.source_in = start - origin;
+        // The last frame can reach a little past the end of the media. At the new rate, that
+        // can be a frame or two of its own. Without them there would be a black gap.
+        self.hold = (end - origin - usable).max(0);
+        Ok(())
     }
 
     /// Checks the clip against the usable length of its asset.
@@ -216,8 +248,9 @@ impl Clip {
         check_frame(self.start)?;
         check_frame(self.length)?;
         check_frame(self.end())?;
+        check_frame(self.hold)?;
         // Subtracting cannot overflow, but adding `source_in` could.
-        if self.source_in < 0 || self.source_in > usable - self.length {
+        if self.source_in < 0 || self.source_in > usable + self.hold - self.length {
             return Err(Error::SourceOutOfRange);
         }
         self.placement.check()
@@ -273,13 +306,15 @@ impl Track {
     }
 }
 
-/// Everything undo can change. The timebase is not here, so no edit can reach it.
+/// Everything undo can change.
 ///
 /// Copies share their assets and tracks, so keeping many of them is cheap.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Project {
     /// The name shown in the project list.
     pub name: String,
+    /// The frame rate that every frame number in the project counts in.
+    pub timebase: Timebase,
     /// Size of the finished picture.
     pub canvas: Canvas,
     /// Imported media, in the order it was added.
@@ -311,7 +346,7 @@ impl Project {
     }
 
     /// Checks every rule in section 4.
-    pub(crate) fn check(&self, timebase: Timebase, next_id: u64) -> Result<(), Error> {
+    pub(crate) fn check(&self, next_id: u64) -> Result<(), Error> {
         let blank = self.name.trim().is_empty();
         if blank || self.name.chars().count() > 100 || self.name.contains(char::is_control) {
             return Err(Error::InvalidName);
@@ -330,7 +365,7 @@ impl Project {
         let mut usable = BTreeMap::new();
         for asset in &self.assets {
             new_id(asset.id.0)?;
-            usable.insert(asset.id, asset.check(timebase)?);
+            usable.insert(asset.id, asset.check(self.timebase)?);
         }
         for track in &self.tracks {
             new_id(track.id.0)?;

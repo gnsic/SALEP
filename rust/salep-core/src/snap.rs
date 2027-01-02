@@ -105,7 +105,7 @@ pub(crate) fn drag(
         Grip::Clip => (free_places(track, id, clip.length), clip.length),
         Grip::Start => (vec![(free_from.max(origin), clip.end() - 1)], 0),
         Grip::End => {
-            let usable = project.asset(clip.asset)?.check(timebase)?;
+            let usable = project.asset(clip.asset)?.check(timebase)? + clip.hold;
             (vec![(clip.start + 1, free_to.min(origin + usable))], 0)
         }
     };

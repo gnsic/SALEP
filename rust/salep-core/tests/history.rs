@@ -185,6 +185,13 @@ fn commands_have_a_fixed_json_form() {
             },
         ),
         (
+            r#"{"type":"setTimebase","num":30000,"den":1001}"#,
+            Command::SetTimebase {
+                num: 30_000,
+                den: 1001,
+            },
+        ),
+        (
             r#"{"type":"setPlacement","clip":3,"placement":{"mode":"fill","offsetX":1,"offsetY":2,"scale":3}}"#,
             Command::SetPlacement {
                 clip,
@@ -211,7 +218,6 @@ fn commands_have_a_fixed_json_form() {
         assert_eq!(Command::from_json(text.as_bytes()).unwrap(), command);
     }
     for text in [
-        r#"{"type":"setTimebase","num":25,"den":1}"#, // the timebase is locked
         r#"{"type":"split","clip":3}"#,
         r#"{"type":"split","clip":3,"at":1.5}"#,
         r#"{"type":"split","clip":3,"at":1,"extra":1}"#,

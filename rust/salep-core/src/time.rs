@@ -17,7 +17,7 @@ pub const SAMPLE_RATE: u32 = 48_000;
 
 const MICROS: i128 = 1_000_000;
 
-/// A project's frame rate: `num / den` frames per second. It never changes.
+/// A project's frame rate: `num / den` frames per second.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "RawTimebase")]
 pub struct Timebase {
