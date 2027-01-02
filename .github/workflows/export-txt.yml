@@ -10,14 +10,15 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
       - name: Export with Repomix
         run: >
           npx -y repomix
           --style plain
+          --output-show-line-numbers
           --output repo_tamami.txt
           --split-output 5mb
-          --ignore "Cargo.lock,gradlew,gradlew.bat,gradle/wrapper/**,LICENSE,COPYING,**/THIRD_PARTY*,**/*licenses*.txt,**/*LICENSES*.txt,**/NOTICE*,**/*.mp4,**/*.jar,**/*.png,**/*.webp,.github/workflows/export-txt.yml"
+          --ignore "**/Cargo.lock,**/gradlew,**/gradlew.bat,**/gradle/wrapper/**,**/LICENSE,**/COPYING,**/THIRD_PARTY*,**/*licenses*.txt,**/*LICENSES*.txt,**/NOTICE*,**/*.mp4,**/*.jar,**/*.png,**/*.webp,.github/workflows/export-txt.yml"
       - uses: actions/upload-artifact@v4
         with:
           name: repo-txt-export
