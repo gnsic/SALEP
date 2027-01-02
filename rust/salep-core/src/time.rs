@@ -106,6 +106,15 @@ impl Timebase {
         ((i128::from(s) + 1) * i128::from(self.num) - 1).div_euclid(per_frame)
     }
 
+    /// Section 2.6: the frame that is nearest in time to frame `n` of another rate. Exactly
+    /// between two, it is the later one.
+    pub fn frame_from(self, other: Self, n: Frame) -> i128 {
+        // floor(n * (other.den / other.num) * (num / den) + 1/2)
+        let frame = i128::from(other.num) * i128::from(self.den);
+        let time = i128::from(n) * i128::from(other.den) * i128::from(self.num);
+        (2 * time + frame).div_euclid(2 * frame)
+    }
+
     /// Section 2.4: the last source frame at or before 3/7 of the way into frame `k`.
     ///
     /// `timestamps` are microseconds from the first source frame, in order.

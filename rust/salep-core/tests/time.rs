@@ -263,3 +263,49 @@ proptest! {
         prop_assert!(t.samples(frame + 1) > i128::from(sample));
     }
 }
+
+/// Section 2.6. Both the rate and the position are small enough here to check by hand.
+#[test]
+fn frames_of_another_rate_become_the_nearest_frame() {
+    // (new rate, old rate, old frame, new frame)
+    let cases = [
+        ((60, 1), (30, 1), 7, 14),
+        ((30, 1), (60, 1), 14, 7),
+        // Halfway between two frames, the later one wins, also before the start.
+        ((30, 1), (60, 1), 1, 1),
+        ((30, 1), (60, 1), -1, 0),
+        ((30, 1), (60, 1), -3, -1),
+        // 100 frames at 24 fps are 104.17 frames at 25 fps.
+        ((25, 1), (24, 1), 100, 104),
+        ((25, 1), (24, 1), -100, -104),
+        // An hour: 107,892.1 frames at 29.97 fps.
+        (NTSC_30, (30, 1), 108_000, 107_892),
+        ((25, 1), (25, 1), -12_345, -12_345),
+    ];
+    for (new, old, from, to) in cases {
+        assert_eq!(
+            timebase(new).frame_from(timebase(old), from),
+            to,
+            "{old:?} to {new:?}, frame {from}"
+        );
+    }
+}
+
+proptest! {
+    #[test]
+    fn the_nearest_frame_is_at_most_half_a_frame_away(
+        new in any_timebase(), old in any_timebase(), n in -(1i64 << 41)..1i64 << 41,
+    ) {
+        let there = new.frame_from(old, n);
+        // Both times with the same denominator, so nothing is rounded.
+        let was = i128::from(n) * i128::from(old.den()) * i128::from(new.num());
+        let frame = i128::from(new.den()) * i128::from(old.num());
+        let distance = there * frame - was;
+        prop_assert!(-frame < 2 * distance && 2 * distance <= frame);
+        // A faster rate loses nothing.
+        if frame <= i128::from(old.den()) * i128::from(new.num()) {
+            let there = i64::try_from(there).unwrap();
+            prop_assert_eq!(old.frame_from(new, there), i128::from(n));
+        }
+    }
+}
