@@ -208,6 +208,11 @@ pub struct Angle(pub i32);
 impl Angle {
     /// 100 turns.
     const MOST: i32 = 36_000_000;
+
+    /// The nearest angle that is possible.
+    pub(crate) fn nearest(angle: i128) -> Self {
+        Self(within(angle, -Self::MOST, Self::MOST))
+    }
 }
 
 impl Value for Angle {
@@ -216,7 +221,7 @@ impl Value for Angle {
     }
 
     fn blend(from: Self, to: Self, mix: impl Fn(i32, i32) -> i128) -> Self {
-        Self(within(mix(from.0, to.0), -Self::MOST, Self::MOST))
+        Self::nearest(mix(from.0, to.0))
     }
 }
 

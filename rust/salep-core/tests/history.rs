@@ -200,6 +200,7 @@ fn commands_have_a_fixed_json_form() {
                     offset_x: 1,
                     offset_y: 2,
                     scale: 3,
+                    angle: 0,
                 },
             },
         ),

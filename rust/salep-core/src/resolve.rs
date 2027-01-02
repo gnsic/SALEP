@@ -2,12 +2,17 @@
 //! What to draw and what to play at a given frame.
 
 use crate::error::Error;
+use crate::keys::Angle;
 use crate::model::{Asset, AssetId, Clip, ClipId, Project, Rotation, TrackId, TrackKind};
 use crate::placement::{Rect, place, text_size};
 use crate::snap::Span;
 use crate::time::{Frame, Timebase, audio_lead, check_frame, narrow};
+use crate::turn::{Turn, turn};
 
 /// What a track shows at one frame. `output_us` is the time of that frame.
+///
+/// `turn` turns a picture around the middle of its `rect`. With `is_soft`, its outermost pixels are
+/// blended with what is below.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(missing_docs)]
 pub enum VideoFrame {
@@ -26,6 +31,8 @@ pub enum VideoFrame {
         rect: Rect,
         /// The turn that makes the stored pixels upright.
         rotation: Rotation,
+        turn: Turn,
+        is_soft: bool,
         output_us: i64,
     },
     /// An upright image. It can be transparent.
@@ -33,6 +40,8 @@ pub enum VideoFrame {
         asset: AssetId,
         /// Where it goes.
         rect: Rect,
+        turn: Turn,
+        is_soft: bool,
         output_us: i64,
     },
     /// The words of a clip.
@@ -40,8 +49,12 @@ pub enum VideoFrame {
         clip: ClipId,
         /// The height of the letters in 1/256 canvas pixels.
         size: i64,
+        /// The largest that `size` gets in the whole clip.
+        largest: i64,
         /// The lines are as wide as this, and in the middle of its height.
         rect: Rect,
+        turn: Turn,
+        is_soft: bool,
         output_us: i64,
     },
 }
@@ -92,11 +105,17 @@ pub(crate) fn video<'a>(
     };
     let (width, height, rotation) = stored_size(project, clip)?;
     let rect = place(project.canvas, width, height, rotation, &clip.placement)?;
+    let turn = turn(Angle(clip.placement.angle));
+    let is_soft = turn != Turn::NONE;
     if let Some(text) = &clip.text {
+        let size = text_size(project.canvas, text.size, &clip.placement)?;
         return Ok(VideoFrame::Text {
             clip: clip.id,
-            size: text_size(project.canvas, text.size, &clip.placement)?,
+            size,
+            largest: size,
             rect,
+            turn,
+            is_soft,
             output_us,
         });
     }
@@ -105,6 +124,8 @@ pub(crate) fn video<'a>(
         return Ok(VideoFrame::Image {
             asset: asset.id,
             rect,
+            turn,
+            is_soft,
             output_us,
         });
     }
@@ -129,6 +150,8 @@ pub(crate) fn video<'a>(
         source_us: us + asset.origin_us,
         rect,
         rotation,
+        turn,
+        is_soft,
         output_us,
     })
 }
@@ -158,7 +181,8 @@ pub(crate) fn lowest_visible<'a>(
             continue;
         }
         let shown = video(project, timebase, &index, track.id, frame)?;
-        if matches!(shown, VideoFrame::Picture { rect, .. } if rect.covers(project.canvas)) {
+        if matches!(shown, VideoFrame::Picture { rect, turn, .. } if rect.covers(turn, project.canvas))
+        {
             return Ok(track.id);
         }
     }

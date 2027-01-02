@@ -16,6 +16,7 @@ mod session;
 mod snap;
 mod text;
 mod time;
+mod turn;
 
 pub use command::Command;
 pub use error::Error;
@@ -24,12 +25,13 @@ pub use model::{
     Asset, AssetId, AssetKind, Canvas, Clip, ClipId, NewAsset, NewAudio, NewImage, NewMedia,
     Project, Rotation, Track, TrackId, TrackKind,
 };
-pub use placement::{FitMode, Placement, Rect, place};
+pub use placement::{FitMode, Gesture, Moved, Placement, Rect, place};
 pub use resolve::{AudioSegment, Thumbnail, VideoFrame};
 pub use session::Session;
 pub use snap::{Grip, Span};
 pub use text::{Align, Font, Text};
 pub use time::{Frame, MAX_FRAME, SAMPLE_RATE, Timebase, audio_lead};
+pub use turn::{Turn, turn};
 
 /// The version shared by the Rust core and the Android app.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

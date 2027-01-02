@@ -7,9 +7,9 @@ mod common;
 use common::{NTSC_30, json, media, new_session};
 use proptest::prelude::*;
 use salep_core::{
-    Align, AssetId, AssetKind, AudioSegment, Clip, ClipId, Command, Error, FitMode, Font, Grip,
-    NewAudio, NewImage, NewMedia, Placement, Project, Rect, Session, Span, Text, Timebase, Track,
-    TrackId, TrackKind, VideoFrame,
+    Align, AssetId, AssetKind, AudioSegment, Clip, ClipId, Command, Error, FitMode, Font, Gesture,
+    Grip, NewAudio, NewImage, NewMedia, Placement, Project, Rect, Session, Span, Text, Timebase,
+    Track, TrackId, TrackKind, Turn, VideoFrame,
 };
 
 /// The exact bytes of a project file with every kind of layer. If this changes, saved projects
@@ -765,6 +765,12 @@ fn a_rate_change_keeps_stills_and_sound_in_place() {
 
 // What is seen and heard
 
+/// What every picture has that is not turned.
+const UPRIGHT: Turn = Turn {
+    sin: 0,
+    cos: 1 << 30,
+};
+
 fn full() -> Rect {
     Rect {
         x: 0,
@@ -796,6 +802,8 @@ fn stills_are_resolved() {
         Ok(VideoFrame::Image {
             asset: logo,
             rect,
+            turn: UPRIGHT,
+            is_soft: false,
             output_us: 400_000
         })
     );
@@ -803,7 +811,10 @@ fn stills_are_resolved() {
     let shown = VideoFrame::Text {
         clip,
         size: 108 * 256,
+        largest: 108 * 256,
         rect: full(),
+        turn: UPRIGHT,
+        is_soft: false,
         output_us: 800_000,
     };
     assert_eq!(s.resolve_video(text, 20), Ok(shown));
@@ -826,7 +837,10 @@ fn stills_are_resolved() {
     let shown = VideoFrame::Text {
         clip,
         size: 54 * 256,
+        largest: 54 * 256,
         rect,
+        turn: UPRIGHT,
+        is_soft: false,
         output_us: 800_000,
     };
     assert_eq!(s.resolve_video(text, 20), Ok(shown));
@@ -975,18 +989,31 @@ fn a_video_that_cannot_be_shown_hides_nothing() {
 
 const ONE: i64 = 1_000_000;
 
+/// Moves and zooms, but doesn't turn.
+fn move_picture(
+    s: &Session,
+    clip: ClipId,
+    dx: i64,
+    dy: i64,
+    zoom: i64,
+    threshold: i64,
+) -> Result<(Placement, Rect), Error> {
+    let turn = 0;
+    s.move_picture(clip, Gesture { dx, dy, zoom, turn }, threshold)
+        .map(|moved| (moved.placement, moved.rect))
+}
+
 #[test]
 fn a_picture_follows_the_fingers() {
     let (s, _, _, clip) = two_videos();
     // Half as large, and 192 pixels to the right and 108 up: a tenth of the canvas.
-    let (placement, rect) = s
-        .move_picture(clip, 192 * 256, -108 * 256, ONE / 2, 0)
-        .unwrap();
+    let (placement, rect) = move_picture(&s, clip, 192 * 256, -108 * 256, ONE / 2, 0).unwrap();
     let expected = Placement {
         mode: FitMode::Fit,
         offset_x: 100_000,
         offset_y: -100_000,
         scale: 500_000,
+        angle: 0,
     };
     assert_eq!(placement, expected);
     let wanted = Rect {
@@ -1011,7 +1038,7 @@ fn a_moved_picture_snaps_to_the_middle_and_the_edges() {
         },
     );
     let x = |dx: i64, threshold: i64| {
-        s.move_picture(clip, dx * 256, 0, ONE, threshold * 256)
+        move_picture(&s, clip, dx * 256, 0, ONE, threshold * 256)
             .unwrap()
             .1
             .x
@@ -1028,19 +1055,22 @@ fn a_moved_picture_snaps_to_the_middle_and_the_edges() {
 fn a_picture_never_gets_lost() {
     let (s, _, _, clip) = two_videos();
     let far = 1_000_000 * 256;
-    let (placement, _) = s.move_picture(clip, far, -far, ONE, 0).unwrap();
+    let (placement, _) = move_picture(&s, clip, far, -far, ONE, 0).unwrap();
     assert_eq!(
         (placement.offset_x, placement.offset_y),
         (500_000, -500_000)
     );
-    assert_eq!(s.move_picture(clip, 0, 0, 1, 0).unwrap().0.scale, 1_000);
+    assert_eq!(move_picture(&s, clip, 0, 0, 1, 0).unwrap().0.scale, 1_000);
     assert_eq!(
-        s.move_picture(clip, 0, 0, 1_000 * ONE, 0).unwrap().0.scale,
+        move_picture(&s, clip, 0, 0, 1_000 * ONE, 0)
+            .unwrap()
+            .0
+            .scale,
         100_000_000
     );
     for zoom in [0, -1] {
         assert_eq!(
-            s.move_picture(clip, 0, 0, zoom, 0),
+            move_picture(&s, clip, 0, 0, zoom, 0),
             Err(Error::InvalidPlacement)
         );
     }
@@ -1052,7 +1082,7 @@ fn sound_has_no_picture_to_move() {
     s.add_to_layer(song(50), Vec::new(), 0).unwrap();
     let (layer, clip) = (s.project().tracks[0].id, s.project().tracks[0].clips[0].id);
     assert_eq!(
-        s.move_picture(clip, 0, 0, ONE, 0),
+        move_picture(&s, clip, 0, 0, ONE, 0),
         Err(Error::WrongLayer(layer))
     );
     let command = Command::SetPlacement {
@@ -1289,7 +1319,7 @@ proptest! {
     ) {
         let (mut s, _, upper, clip) = two_videos();
         place(&mut s, clip, Placement { scale, offset_x: offset, offset_y: -offset, ..Placement::default() });
-        let (placement, shown) = s.move_picture(clip, dx, dy, zoom, threshold).unwrap();
+        let (placement, shown) = move_picture(&s, clip, dx, dy, zoom, threshold).unwrap();
         place(&mut s, clip, placement);
         let VideoFrame::Picture { rect, .. } = s.resolve_video(upper, 60).unwrap() else { panic!() };
         prop_assert_eq!(rect, shown);

@@ -15,8 +15,8 @@ use jni::objects::{JByteArray, JLongArray, JObject, JString};
 use jni::sys::{jint, jlong};
 use jni::{Env, EnvUnowned};
 use salep_core::{
-    AssetId, Canvas, ClipId, Command, Error, Grip, NewMedia, Rect, Session, Span, Timebase,
-    TrackId, VideoFrame,
+    AssetId, Canvas, ClipId, Command, Error, Gesture, Grip, Moved, NewMedia, Rect, Session, Span,
+    Timebase, TrackId, VideoFrame,
 };
 
 /// These match the constants in `NativeCore.kt`.
@@ -398,6 +398,7 @@ pub extern "system" fn Java_io_github_gnsic_salep_core_NativeCore_resolveVideo<'
                 rect,
                 rotation,
                 output_us,
+                ..
             } => (
                 VIDEO_PICTURE,
                 [
@@ -422,6 +423,7 @@ pub extern "system" fn Java_io_github_gnsic_salep_core_NativeCore_resolveVideo<'
                         height,
                     },
                 output_us,
+                ..
             } => (
                 VIDEO_IMAGE,
                 [from_id(asset.0)?, 0, 0, x, y, width, height, 0, output_us],
@@ -437,6 +439,7 @@ pub extern "system" fn Java_io_github_gnsic_salep_core_NativeCore_resolveVideo<'
                         height,
                     },
                 output_us,
+                ..
             } => (
                 VIDEO_TEXT,
                 [from_id(clip.0)?, size, 0, x, y, width, height, 0, output_us],
@@ -474,9 +477,13 @@ pub extern "system" fn Java_io_github_gnsic_salep_core_NativeCore_movePicture<'l
     out: JLongArray<'local>,
 ) {
     call(&mut env, |env| {
-        let (placement, rect) = registry::with(project, |open| {
+        let Moved {
+            placement, rect, ..
+        } = registry::with(project, |open| {
             let clip = ClipId(id(clip));
-            Ok(open.session.move_picture(clip, dx, dy, zoom, threshold)?)
+            let turn = 0;
+            let gesture = Gesture { dx, dy, zoom, turn };
+            Ok(open.session.move_picture(clip, gesture, threshold)?)
         })?;
         let values: [jlong; PICTURE_VALUES] = [
             placement.offset_x.into(),

@@ -641,11 +641,15 @@ impl Project {
     }
 
     /// Whether v0.1.0 could not read this.
-    pub(crate) fn has_layers(&self) -> bool {
+    pub(crate) fn needs_version_2(&self) -> bool {
         let is_plain = |t: &Arc<Track>| t.kind == TrackKind::Video && t.volume == FULL_VOLUME;
         self.tracks.len() != 1
             || !self.tracks.iter().all(is_plain)
             || !self.assets.iter().all(|a| a.kind.is_video())
+            || self
+                .tracks
+                .iter()
+                .any(|t| t.clips.iter().any(|c| c.placement.angle != 0))
     }
 
     /// There is always a layer for video, only that one can be empty, and sound is below all

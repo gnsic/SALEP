@@ -12,15 +12,15 @@ use crate::model::{
     Asset, AssetId, AssetKind, Canvas, ClipId, NewMedia, Project, Rotation, Track, TrackId,
     TrackKind,
 };
-use crate::placement::{self, Placement, Rect};
+use crate::placement::{self, Gesture, Moved};
 use crate::resolve::{self, AudioSegment, Thumbnail, VideoFrame};
 use crate::snap::{self, Grip, Span};
 use crate::time::{Frame, Timebase, check_frame, narrow};
 
 /// The format of v0.1.0: one video track and nothing else.
 const FIRST_SCHEMA: u32 = 1;
-/// Adds layers. It is only written for projects that use them.
-const LAYERS_SCHEMA: u32 = 2;
+/// Adds layers and angles. It is only written for projects that use them.
+const SECOND_SCHEMA: u32 = 2;
 const UNDO_STEPS: usize = 200;
 
 /// The project file. The order of the fields is the order in the file.
@@ -103,7 +103,7 @@ impl Session {
     /// Opens a project file. Its timestamp tables have to be attached afterwards.
     pub fn open(json: &[u8]) -> Result<Self, Error> {
         let SchemaVersion { schema_version } = serde_json::from_slice(json)?;
-        if !(FIRST_SCHEMA..=LAYERS_SCHEMA).contains(&schema_version) {
+        if !(FIRST_SCHEMA..=SECOND_SCHEMA).contains(&schema_version) {
             return Err(Error::UnsupportedSchema(schema_version));
         }
         let file: ProjectFile = serde_json::from_slice(json)?;
@@ -131,8 +131,8 @@ impl Session {
 
     fn file(&self) -> ProjectFile {
         ProjectFile {
-            schema_version: if self.current.has_layers() {
-                LAYERS_SCHEMA
+            schema_version: if self.current.needs_version_2() {
+                SECOND_SCHEMA
             } else {
                 FIRST_SCHEMA
             },
@@ -438,19 +438,17 @@ impl Session {
         resolve::lowest_visible(&self.current, self.timebase(), index, frame)
     }
 
-    /// Where the picture of a clip goes when fingers move and zoom it, and its rectangle there.
+    /// Where the picture of a clip goes when fingers move, zoom and turn it.
     ///
-    /// `dx` and `dy` are in 1/256 canvas pixels, and `zoom` is in millionths. Within `threshold`,
-    /// in 1/256 pixels too, it snaps to the middle and the edges of the canvas. Its centre stays
-    /// on the canvas, so it can't get lost.
+    /// Within `threshold`, in 1/256 canvas pixels, it snaps to the middle and the edges of the
+    /// canvas. If that is more than 0, an angle that is turned snaps to every 45 degrees. The
+    /// centre of the picture stays on the canvas, so it can't get lost.
     pub fn move_picture(
         &self,
         clip: ClipId,
-        dx: i64,
-        dy: i64,
-        zoom: i64,
+        gesture: Gesture,
         threshold: i64,
-    ) -> Result<(Placement, Rect), Error> {
+    ) -> Result<Moved, Error> {
         let (track, clip) = self.current.clip(clip)?;
         if !track.kind.is_picture() {
             return Err(Error::WrongLayer(track.id));
@@ -460,8 +458,7 @@ impl Session {
             self.current.canvas,
             size,
             &clip.placement,
-            (dx, dy),
-            zoom,
+            gesture,
             threshold,
         )
     }
