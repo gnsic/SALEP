@@ -1,0 +1,20 @@
+name: Export Repo to TXT
+
+on:
+  workflow_dispatch:
+
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Export with Repomix
+        run: npx -y repomix --style plain --output repo_tamami.txt --split-output 5mb --no-gitignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: repo-txt-export
+          path: repo_tamami*.txt
+          
