@@ -78,6 +78,14 @@ class Picture(
     /** The colour in the middle of every cell, row by row. */
     fun cells(): List<List<Int>> = (0..4).flatMap { row -> (0..7).map { column -> cell(column, row) } }
 
+    /** The average colour of every 40 by 36 pixels. */
+    fun blocks(): List<List<Int>> = (0 until canvas.height / 36).flatMap { row ->
+        (0 until canvas.width / 40).map { column ->
+            val colors = (0 until 36).flatMap { y -> (0 until 40).map { x -> color(column * 40.0 + x, row * 36.0 + y) } }
+            (0..2).map { channel -> colors.sumOf { it[channel] } / colors.size }
+        }
+    }
+
     companion object {
         const val UNREADABLE = -1
 

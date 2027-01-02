@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.gnsic.salep.media
 
+import android.graphics.Bitmap
+import android.graphics.Color
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaExtractor
@@ -8,11 +10,15 @@ import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.net.Uri
 import android.util.Log
+import io.github.gnsic.salep.core.Align
 import io.github.gnsic.salep.core.Canvas
 import io.github.gnsic.salep.core.Command
+import io.github.gnsic.salep.core.Font
 import io.github.gnsic.salep.core.FrameIndex
+import io.github.gnsic.salep.core.Placement
 import io.github.gnsic.salep.core.ProjectStore
 import io.github.gnsic.salep.core.SavedProject
+import io.github.gnsic.salep.core.Text
 import io.github.gnsic.salep.core.Timebase
 import io.github.gnsic.salep.media.VideoFile.Companion.mime
 import io.github.gnsic.salep.media.VideoFile.Companion.tracks
@@ -411,6 +417,85 @@ class ExportTest {
                     generateSequence(1) { if (advance()) it + 1 else null }.last().also { release() }
                 }
                 assertEquals("blocks of sound", (before.size + 1023) / 1024, blocks)
+            }
+        }
+    }
+
+    private fun png(): Uri {
+        val bitmap = Bitmap.createBitmap(80, 72, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.argb(200, 255, 0, 0)) }
+        val file = File(root, "logo.png")
+        file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        return Uri.fromFile(file)
+    }
+
+    /** One clip on a new layer of each kind, over a video that fills the canvas. */
+    private fun layered(sound: Uri): SavedProject = project(Timebase.FPS_30, Canvas(640, 360), Fixtures.uri("cfr")).also { project ->
+        fun newest() = project.state.tracks.flatMap { it.clips }.maxBy { it.id }.id
+        fun place(x: Int, y: Int, scale: Int) = project.apply(Command.setPlacement(newest(), Placement(fills = false, x, y, scale)))
+        val video = VideoFile.open(context, Fixtures.uri("bframes")).use { it.read() }
+        project.importToLayer(video.toJson(), video.index, 7)
+        place(0, 0, 500_000)
+        project.importToLayer(ImageFile.read(context, png()).toJson(), null, 20)
+        place(-400_000, 0, 200_000)
+        project.apply(Command.addText(Text("Words", Font.BOLD, 150_000, 0xFFFFFF, Align.CENTER), 30))
+        place(0, 400_000, 1_000_000)
+        project.importToLayer(SoundFile.read(context, sound).toJson(), null, 11)
+    }
+
+    @Test
+    fun everyLayerIsExactInTheFile() {
+        layered(Fixtures.file("song.m4a")).use { project ->
+            val canvas = project.state.canvas
+
+            /** The number of the small video, and the colours of everything. */
+            fun look(of: SavedProject, frame: Long): Pair<Int, List<List<Int>>> {
+                assertEquals("frame $frame", Shown.PICTURE, renderer.draw(of, of.state, frame))
+                val number = Picture.read(renderer, canvas, canvas.width / 2.0, canvas.height / 2.0).number()
+                return number to Picture.read(renderer, canvas).blocks()
+            }
+
+            val frames = 0 until project.state.length
+            val before = frames.map { look(project, it) }
+            assertEquals("the small video", (0..50).toList(), before.subList(7, 58).map { it.first })
+            assertTrue("all sound is there", export(project))
+            exported(project).use { again ->
+                assertEquals(project.state.length, again.state.length)
+                val after = frames.map { look(again, it) }
+                // Another number in the large video would make whole blocks white instead of black.
+                val apart = before.indices.map { frame ->
+                    before[frame].second.zip(after[frame].second).maxOf { (a, b) -> (0..2).maxOf { abs(a[it] - b[it]) } }
+                }
+                Log.i(TAG, "layers: the file differs by up to ${apart.max()} of 255")
+                assertEquals("the small video", before.subList(7, 90).map { it.first }, after.subList(7, 90).map { it.first })
+                assertEquals("frames that look different", emptyList<Int>(), apart.indices.filter { apart[it] > 60 })
+            }
+        }
+    }
+
+    @Test
+    fun soundOfTwoLayersStaysTogether() {
+        // Left and right in turns. Each click is in another file.
+        fun clicks(name: String, at: Int) = Fixtures.wav(name, ShortArray(96_000) { if (it / 2 == at) 20_000 else 0 })
+        layered(clicks("one.wav", 10_000)).use { project ->
+            project.importToLayer(SoundFile.read(context, clicks("two.wav", 30_001)).toJson(), null, 40)
+            val wanted = listOf(project.sampleAt(11) + 10_000, project.sampleAt(40) + 30_001).map { it.toInt() }
+            val before = sound(project)
+            assertEquals(wanted, before.indices.filter { before[it] != 0 })
+            export(project)
+            val after = exported(project).use(::sound)
+            assertEquals(wanted, wanted.map { after.loudest(it) })
+        }
+    }
+
+    /** Also when it is not on the lowest layer, or not a video. */
+    @Test
+    fun aMissingLayerIsNoticedFirst() {
+        for ((name, frame) in listOf("song.m4a" to 11L, "bframes.mp4" to 7L, "logo.png" to 20L)) {
+            layered(Fixtures.file("song.m4a")).use { project ->
+                val asset = project.state.assets.single { it.name == name }
+                File(Uri.parse(asset.uri).path!!).delete()
+                val error = assertThrows(ExportException::class.java) { export(project) { throw AssertionError("It started") } }
+                assertEquals(name, ExportException.MISSING to frame, error.code to error.frame)
             }
         }
     }
