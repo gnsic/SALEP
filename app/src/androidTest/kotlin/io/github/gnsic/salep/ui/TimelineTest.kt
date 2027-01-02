@@ -538,9 +538,11 @@ class TimelineTest {
         val before = layers
         tap(TEXT)
         find("Edit text")
-        dragBy(find("End of clip"), find(TEXT).width() / 2f)
+        // Not as far as the side, where the timeline would scroll too. The first few pixels don't count.
+        dragBy(find("End of clip"), find(TEXT).width() / 4f)
         val longer = waitForLayers("trimming the text") { it != before }
-        assertTrue("longer than five seconds need no video", longer.last().clips.single().length in 75..90)
+        val length = longer.last().clips.single().length
+        assertTrue("$length", length in 62..76)
         assertEquals("nothing else changes", before.dropLast(1), longer.dropLast(1))
         checkOneStep(before)
 
@@ -581,12 +583,20 @@ class TimelineTest {
         assertFalse("there is nothing to add yet", isEnabled("Add text"))
         tap("Serif")
         tap("Yellow")
-        // The caption has the same name, so this looks for the field. The keyboard may cover the rest.
+        // The caption has the same name, so this looks for the field.
         val field = Rect().also { everything().first { it.isEditable }.getBoundsInScreen(it) }
         touch(listOf(field.exactCenterX() to field.exactCenterY()))
         waitFor("the cursor") { true.takeIf { everything().any { it.isEditable && it.isFocused } } }
         instrumentation.sendStringSync("hello")
         waitFor("being able to add it") { true.takeIf { isEnabled("Add text") } }
+        // The keyboard is open now. The buttons have to be above it.
+        var place = find("Add text")
+        waitFor("the window standing still") {
+            SystemClock.sleep(300)
+            val before = place
+            place = find("Add text")
+            true.takeIf { place == before }
+        }
         tap("Add text")
         val added = waitForLayers("adding the text") { it != before }
         val text = added.last().clips.single().text!!

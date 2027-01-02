@@ -80,7 +80,9 @@ def scroll_tools(name, screen, tries):
     if tools is None or not re.fullmatch(r"Add \w+|Layers|Canvas .+|[\d.]+ fps", name):
         return False
     left, top, right, bottom = bounds(tools)
-    (start, end), y = (right - 40, left + 40) if tries % 4 < 2 else (left + 40, right - 40), (top + bottom) // 2
+    # Further out, Android would take this for going back.
+    near, far, y = left + (right - left) // 5, right - (right - left) // 5, (top + bottom) // 2
+    start, end = (far, near) if tries % 4 < 2 else (near, far)
     shell(f"input swipe {start} {y} {end} {y} 300")
     return True
 
