@@ -251,18 +251,9 @@ fn the_playhead_stays_on_its_cut() {
             append(&mut s, 3_000_000);
             let cut = clips(&s)[1].start;
             set_rate(&mut s, of(new)).unwrap();
-            assert_eq!(s.frame_from(old, cut), Ok(clips(&s)[1].start));
+            assert_eq!(new.frame_from(old, cut), i128::from(clips(&s)[1].start));
         }
     }
-    let s = new_session((25, 1));
-    assert_eq!(
-        s.frame_from(Timebase::ALL[0], -1),
-        Err(Error::FrameOutOfRange)
-    );
-    assert_eq!(
-        s.frame_from(Timebase::ALL[0], i64::MAX),
-        Err(Error::FrameOutOfRange)
-    );
 }
 
 /// A piece of a video: its duration, how much of it is used, and the gap before it.

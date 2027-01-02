@@ -122,5 +122,11 @@ object NativeCore {
     /** The frame to show while [sample] is heard. */
     external fun frameAtSample(project: Long, sample: Long): Long
 
+    /**
+     * Counts [frame] of one frame rate in another: the nearest one, rounded like the cuts when a
+     * project changes its frame rate.
+     */
+    external fun frameFrom(fromNum: Int, fromDen: Int, toNum: Int, toDen: Int, frame: Long): Long
+
     external fun timecode(project: Long, frame: Long): String
 }

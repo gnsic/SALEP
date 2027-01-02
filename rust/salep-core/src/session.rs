@@ -194,15 +194,6 @@ impl Session {
         Ok(frame)
     }
 
-    /// The frame that is nearest to `frame` of a project at the rate `old`. After a change of the
-    /// rate, this moves the playhead exactly like the cuts.
-    pub fn frame_from(&self, old: Timebase, frame: Frame) -> Result<Frame, Error> {
-        check_frame(frame)?;
-        let frame = narrow(self.timebase().frame_from(old, frame))?;
-        check_frame(frame)?;
-        Ok(frame)
-    }
-
     fn changes_rate(&self, to: Option<&Project>) -> bool {
         to.is_some_and(|project| project.timebase != self.timebase())
     }

@@ -117,6 +117,29 @@ class NativeCoreTest {
     }
 
     @Test
+    fun aProjectCanChangeItsFrameRate() {
+        val project = edited()
+        val before = NativeCore.projectSerialize(project)
+        val changed = project.apply("""{"type":"setTimebase","num":50,"den":1}""")
+        assertTrue(changed, """"timebase":{"num":50,"den":1}""" in changed)
+        assertTrue(changed, """"start":10,"length":10,"sourceIn":4""" in changed)
+        assertTrue(changed, """"undoChangesRate":true,"redoChangesRate":false""" in changed)
+
+        // The playhead moves like the cuts.
+        assertEquals(10, NativeCore.frameFrom(25, 1, 50, 1, 5))
+        assertEquals(3, NativeCore.frameFrom(50, 1, 25, 1, 5))
+        assertEquals(9_600, NativeCore.sampleAt(project, 10))
+        assertEquals("00:00:00:10", NativeCore.timecode(project, 10))
+        assertFails("invalidTimebase") { NativeCore.frameFrom(12, 1, 50, 1, 5) }
+        assertFails("invalidTimebase") { NativeCore.frameFrom(25, 1, 50, -1, 5) }
+        assertFails("frameOutOfRange") { NativeCore.frameFrom(25, 1, 50, 1, Long.MAX_VALUE) }
+
+        val undone = NativeCore.undo(project).decodeToString()
+        assertTrue(undone, """"undoChangesRate":false,"redoChangesRate":true""" in undone)
+        assertArrayEquals(before, NativeCore.projectSerialize(project))
+    }
+
+    @Test
     fun badInputBecomesATypedException() {
         assertFails("invalidCanvas") { NativeCore.projectCreate("Test", 25, 1, 17, 1080) }
         assertFails("invalidCanvas") { NativeCore.projectCreate("Test", 25, 1, -2, 1080) }
@@ -126,7 +149,7 @@ class NativeCoreTest {
 
         val project = edited()
         val before = project.snapshot()
-        assertFails("invalidJson") { project.apply("""{"type":"setTimebase","num":30,"den":1}""") }
+        assertFails("invalidTimebase") { project.apply("""{"type":"setTimebase","num":12,"den":1}""") }
         assertFails("splitOutsideClip") { project.apply("""{"type":"split","clip":3,"at":5}""") }
         assertFails("unknownClip") { project.apply("""{"type":"deleteClip","clip":9}""") }
         assertFails("invalidTimestamps") {
