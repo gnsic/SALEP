@@ -185,6 +185,8 @@ pub struct Moved {
     pub rect: Rect,
     /// How far it is turned there.
     pub turn: Turn,
+    /// Whether its outermost pixels are blended, as in [`VideoFrame`](crate::VideoFrame).
+    pub is_soft: bool,
     /// The upright line it snapped to, in 1/256 pixels from the left edge of the canvas.
     pub guide_x: Option<i64>,
     /// The level line it snapped to, from the top edge.
@@ -286,7 +288,8 @@ pub(crate) fn move_by(
         ];
         let near = targets
             .into_iter()
-            .filter(|(t, _)| (t - to).abs() <= i128::from(threshold) && 2 * t.abs() <= side)
+            .filter(|(t, _)| threshold > 0 && (t - to).abs() <= i128::from(threshold))
+            .filter(|(t, _)| 2 * t.abs() <= side)
             .min_by_key(|(t, _)| (t - to).abs());
         // Its middle stays on the canvas. One that was put further away can only come closer.
         let (low, high) = (offset.min(-500_000), offset.max(500_000));
@@ -344,10 +347,12 @@ fn moved(
             MILLION,
         ))
     };
+    let turn = turn(Angle(placement.angle));
     Ok(Moved {
         placement,
         rect,
-        turn: turn(Angle(placement.angle)),
+        turn,
+        is_soft: turn != Turn::NONE,
         guide_x: None,
         guide_y: None,
         shown: Shown {

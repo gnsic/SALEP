@@ -918,6 +918,26 @@ fn the_largest_letters_of_a_clip_are_known() {
     assert_eq!(sizes(&s, 0), (108 * 256, 108 * 256));
 }
 
+/// It is drawn the same while fingers still hold it.
+#[test]
+fn a_moved_picture_has_the_edges_it_will_have() {
+    let (mut s, clip) = start();
+    let is_soft = |s: &Session, turn| {
+        let gesture = Gesture {
+            dx: 0,
+            dy: 0,
+            zoom: 1_000_000,
+            turn,
+        };
+        s.move_picture(clip, 0, gesture, 0).unwrap().is_soft
+    };
+    assert!(!is_soft(&s, 0) && is_soft(&s, 1_000) && !is_soft(&s, 360_000));
+    set(&mut s, clip, 0, angle(1_000));
+    assert!(is_soft(&s, 0) && !is_soft(&s, -1_000));
+    add(&mut s, clip, 0, Property::Scale);
+    assert!(is_soft(&s, -1_000));
+}
+
 // Everything else that changes a clip
 
 type Shown = (salep_core::Rect, Turn, Option<i64>);

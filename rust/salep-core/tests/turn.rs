@@ -257,6 +257,14 @@ fn guides_show_where_a_picture_snaps() {
     assert_eq!(guides(-478, 100), (Some(0), None));
     assert_eq!(guides(482, -268), (Some(1920 * PX), Some(0)));
     assert_eq!(guides(40, 3), (None, Some(540 * PX)));
+    let Moved {
+        guide_x, guide_y, ..
+    } = moved(&s, clip, STILL, 0);
+    assert_eq!(
+        (guide_x, guide_y),
+        (None, None),
+        "nothing snaps without a threshold"
+    );
 }
 
 /// Typed numbers can put it outside. Touching it must not make it jump back.

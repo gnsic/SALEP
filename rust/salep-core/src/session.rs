@@ -474,7 +474,8 @@ impl Session {
         let clip = self.picture(clip)?;
         let size = resolve::stored_size(&self.current, clip)?;
         let from = clip.placement_at(frame);
-        placement::move_by(self.current.canvas, size, &from, gesture, threshold)
+        let moved = placement::move_by(self.current.canvas, size, &from, gesture, threshold)?;
+        Ok(with_edges(moved, clip))
     }
 
     /// Where the picture of a clip goes when one number of its placement at a frame changes. The
@@ -490,7 +491,8 @@ impl Session {
         let clip = self.picture(clip)?;
         let size = resolve::stored_size(&self.current, clip)?;
         let from = clip.placement_at(frame);
-        placement::adjust(self.current.canvas, size, &from, part, change)
+        let moved = placement::adjust(self.current.canvas, size, &from, part, change)?;
+        Ok(with_edges(moved, clip))
     }
 
     /// The keys of one property around a frame.
@@ -535,6 +537,14 @@ impl Session {
         out: &mut Vec<AudioSegment>,
     ) -> Result<(), Error> {
         resolve::audio(&self.current, self.timebase(), track, start, end, out)
+    }
+}
+
+/// An animated picture always has soft edges, so that they don't change while it moves.
+fn with_edges(moved: Moved, clip: &Clip) -> Moved {
+    Moved {
+        is_soft: moved.is_soft || !clip.animation.is_empty(),
+        ..moved
     }
 }
 

@@ -15,8 +15,8 @@ use jni::objects::{JByteArray, JLongArray, JObject, JString};
 use jni::sys::{jint, jlong};
 use jni::{Env, EnvUnowned};
 use salep_core::{
-    AssetId, Canvas, ClipId, Command, Error, Gesture, Grip, Moved, NewMedia, Rect, Session, Span,
-    Timebase, TrackId, VideoFrame,
+    Adjust, AssetId, Canvas, ClipId, Command, Curve, Error, Gesture, Grip, KeyInfo, Moved,
+    NewMedia, Part, Property, Rect, Session, Span, Timebase, TrackId, Turn, VideoFrame,
 };
 
 /// These match the constants in `NativeCore.kt`.
@@ -27,14 +27,28 @@ const VIDEO_PICTURE: jint = 1;
 const VIDEO_MISSING: jint = 2;
 const VIDEO_IMAGE: jint = 3;
 const VIDEO_TEXT: jint = 4;
-const VIDEO_VALUES: usize = 9;
+const VIDEO_VALUES: usize = 12;
 const AUDIO_VALUES: usize = 4;
 const GRIP_CLIP: jint = 0;
 const GRIP_START: jint = 1;
 const GRIP_END: jint = 2;
 const SPAN_VALUES: usize = 3;
 const THUMBNAIL_VALUES: usize = 4;
-const PICTURE_VALUES: usize = 7;
+const PICTURE_VALUES: usize = 19;
+const PART_X: jint = 0;
+const PART_Y: jint = 1;
+const PART_SCALE: jint = 2;
+const PART_ANGLE: jint = 3;
+const ADJUST_BY: jint = 0;
+const ADJUST_TO: jint = 1;
+const PROPERTY_POSITION: jint = 0;
+const PROPERTY_SCALE: jint = 1;
+const PROPERTY_ANGLE: jint = 2;
+const KEY_VALUES: usize = 9;
+const CURVE_NONE: jlong = 0;
+const CURVE_LINEAR: jlong = 1;
+const CURVE_HOLD: jlong = 2;
+const CURVE_BEZIER: jlong = 3;
 
 /// Kotlin has no unsigned types here, so a negative ID is one that does not exist.
 fn id(value: jlong) -> u64 {
@@ -48,6 +62,11 @@ fn from_id(value: u64) -> Result<jlong, Failure> {
 
 fn optional(value: jlong) -> Option<jlong> {
     (value != NONE).then_some(value)
+}
+
+/// A number that stands for nothing in `NativeCore.kt`.
+fn unknown(code: &'static str, what: &str, number: jint) -> Failure {
+    Failure::Bridge(code, format!("there is no {what} {number}"))
 }
 
 fn canvas(width: jint, height: jint) -> Result<Canvas, Error> {
@@ -279,12 +298,7 @@ pub extern "system" fn Java_io_github_gnsic_salep_core_NativeCore_drag<'local>(
             GRIP_CLIP => Grip::Clip,
             GRIP_START => Grip::Start,
             GRIP_END => Grip::End,
-            _ => {
-                return Err(Failure::Bridge(
-                    "invalidGrip",
-                    format!("there is no grip {grip}"),
-                ));
-            }
+            _ => return Err(unknown("invalidGrip", "grip", grip)),
         };
         let (to, span) = registry::with(project, |open| {
             let clip = ClipId(id(clip));
@@ -372,6 +386,19 @@ pub extern "system" fn Java_io_github_gnsic_salep_core_NativeCore_rulerStep<'loc
     })
 }
 
+/// What [`resolveVideo`](Java_io_github_gnsic_salep_core_NativeCore_resolveVideo) says about the
+/// place of a picture.
+fn place_values(rect: Rect, rotation: jlong, turn: Turn, is_soft: bool) -> [jlong; 8] {
+    let Rect {
+        x,
+        y,
+        width,
+        height,
+    } = rect;
+    let Turn { sin, cos } = turn;
+    [x, y, width, height, rotation, sin, cos, is_soft.into()]
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_gnsic_salep_core_NativeCore_resolveVideo<'local>(
     mut env: EnvUnowned<'local>,
@@ -385,66 +412,58 @@ pub extern "system" fn Java_io_github_gnsic_salep_core_NativeCore_resolveVideo<'
         let shown = registry::with(project, |open| {
             Ok(open.session.resolve_video(TrackId(id(track)), frame)?)
         })?;
-        let (status, values): (jint, [jlong; VIDEO_VALUES]) = match shown {
-            VideoFrame::Gap { output_us } => (VIDEO_GAP, [0, 0, 0, 0, 0, 0, 0, 0, output_us]),
-            VideoFrame::Missing { asset, output_us } => (
-                VIDEO_MISSING,
-                [from_id(asset.0)?, 0, 0, 0, 0, 0, 0, 0, output_us],
-            ),
+        let (status, what, place, output_us) = match shown {
+            VideoFrame::Gap { output_us } => (VIDEO_GAP, [0; 3], [0; 8], output_us),
+            VideoFrame::Missing { asset, output_us } => {
+                (VIDEO_MISSING, [from_id(asset.0)?, 0, 0], [0; 8], output_us)
+            }
             VideoFrame::Picture {
                 asset,
                 source_frame,
                 source_us,
                 rect,
                 rotation,
+                turn,
+                is_soft,
                 output_us,
-                ..
             } => (
                 VIDEO_PICTURE,
-                [
-                    from_id(asset.0)?,
-                    source_frame,
-                    source_us,
-                    rect.x,
-                    rect.y,
-                    rect.width,
-                    rect.height,
-                    u16::from(rotation).into(),
-                    output_us,
-                ],
+                [from_id(asset.0)?, source_frame, source_us],
+                place_values(rect, u16::from(rotation).into(), turn, is_soft),
+                output_us,
             ),
             VideoFrame::Image {
                 asset,
-                rect:
-                    Rect {
-                        x,
-                        y,
-                        width,
-                        height,
-                    },
+                rect,
+                turn,
+                is_soft,
                 output_us,
-                ..
             } => (
                 VIDEO_IMAGE,
-                [from_id(asset.0)?, 0, 0, x, y, width, height, 0, output_us],
+                [from_id(asset.0)?, 0, 0],
+                place_values(rect, 0, turn, is_soft),
+                output_us,
             ),
             VideoFrame::Text {
                 clip,
                 size,
-                rect:
-                    Rect {
-                        x,
-                        y,
-                        width,
-                        height,
-                    },
+                largest,
+                rect,
+                turn,
+                is_soft,
                 output_us,
-                ..
             } => (
                 VIDEO_TEXT,
-                [from_id(clip.0)?, size, 0, x, y, width, height, 0, output_us],
+                [from_id(clip.0)?, size, largest],
+                place_values(rect, 0, turn, is_soft),
+                output_us,
             ),
         };
+        let [a, b, c] = what;
+        let [x, y, width, height, rotation, sin, cos, soft] = place;
+        let values: [jlong; VIDEO_VALUES] = [
+            a, b, c, x, y, width, height, rotation, sin, cos, soft, output_us,
+        ];
         fill(env, &out, &values)?;
         Ok(status)
     })
@@ -470,32 +489,155 @@ pub extern "system" fn Java_io_github_gnsic_salep_core_NativeCore_movePicture<'l
     _this: JObject<'local>,
     project: jlong,
     clip: jlong,
+    frame: jlong,
     dx: jlong,
     dy: jlong,
     zoom: jlong,
+    turn: jlong,
     threshold: jlong,
     out: JLongArray<'local>,
 ) {
     call(&mut env, |env| {
-        let Moved {
-            placement, rect, ..
-        } = registry::with(project, |open| {
-            let clip = ClipId(id(clip));
-            let turn = 0;
-            let gesture = Gesture { dx, dy, zoom, turn };
-            Ok(open.session.move_picture(clip, 0, gesture, threshold)?)
+        let moved = registry::with(project, |open| {
+            let (clip, gesture) = (ClipId(id(clip)), Gesture { dx, dy, zoom, turn });
+            Ok(open.session.move_picture(clip, frame, gesture, threshold)?)
         })?;
-        let values: [jlong; PICTURE_VALUES] = [
-            placement.offset_x.into(),
-            placement.offset_y.into(),
-            placement.scale.into(),
-            rect.x,
-            rect.y,
-            rect.width,
-            rect.height,
+        fill(env, &out, &picture_values(moved))
+    });
+}
+
+fn picture_values(moved: Moved) -> [jlong; PICTURE_VALUES] {
+    let Moved {
+        placement,
+        rect,
+        turn,
+        is_soft,
+        guide_x,
+        guide_y,
+        shown,
+    } = moved;
+    [
+        placement.offset_x.into(),
+        placement.offset_y.into(),
+        placement.scale.into(),
+        placement.angle.into(),
+        rect.x,
+        rect.y,
+        rect.width,
+        rect.height,
+        turn.sin,
+        turn.cos,
+        is_soft.into(),
+        guide_x.unwrap_or(NONE),
+        guide_y.unwrap_or(NONE),
+        shown.x,
+        shown.y,
+        shown.scale,
+        shown.angle,
+        shown.width,
+        shown.height,
+    ]
+}
+
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)] // The Kotlin declaration decides the arguments.
+pub extern "system" fn Java_io_github_gnsic_salep_core_NativeCore_adjustPicture<'local>(
+    mut env: EnvUnowned<'local>,
+    _this: JObject<'local>,
+    project: jlong,
+    clip: jlong,
+    frame: jlong,
+    part: jint,
+    how: jint,
+    value: jlong,
+    out: JLongArray<'local>,
+) {
+    call(&mut env, |env| {
+        let part = match part {
+            PART_X => Part::X,
+            PART_Y => Part::Y,
+            PART_SCALE => Part::Scale,
+            PART_ANGLE => Part::Angle,
+            _ => return Err(unknown("invalidPart", "part of a placement", part)),
+        };
+        let change = match how {
+            ADJUST_BY => Adjust::By(value),
+            ADJUST_TO => Adjust::To(value),
+            _ => return Err(unknown("invalidAdjust", "way to adjust", how)),
+        };
+        let moved = registry::with(project, |open| {
+            let clip = ClipId(id(clip));
+            Ok(open.session.adjust_picture(clip, frame, part, change)?)
+        })?;
+        fill(env, &out, &picture_values(moved))
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_gnsic_salep_core_NativeCore_keyInfo<'local>(
+    mut env: EnvUnowned<'local>,
+    _this: JObject<'local>,
+    project: jlong,
+    clip: jlong,
+    property: jint,
+    frame: jlong,
+    out: JLongArray<'local>,
+) {
+    call(&mut env, |env| {
+        let property = match property {
+            PROPERTY_POSITION => Property::Position,
+            PROPERTY_SCALE => Property::Scale,
+            PROPERTY_ANGLE => Property::Angle,
+            _ => return Err(unknown("invalidProperty", "property", property)),
+        };
+        let KeyInfo {
+            is_animated,
+            is_key,
+            previous,
+            next,
+            curve,
+        } = registry::with(project, |open| {
+            Ok(open.session.key_info(ClipId(id(clip)), property, frame)?)
+        })?;
+        let (kind, [x1, y1, x2, y2]) = match curve {
+            None => (CURVE_NONE, [0; 4]),
+            Some(Curve::Linear) => (CURVE_LINEAR, [0; 4]),
+            Some(Curve::Hold) => (CURVE_HOLD, [0; 4]),
+            Some(Curve::Bezier(bezier)) => (CURVE_BEZIER, bezier.numbers()),
+        };
+        let values: [jlong; KEY_VALUES] = [
+            is_animated.into(),
+            is_key.into(),
+            previous.unwrap_or(NONE),
+            next.unwrap_or(NONE),
+            kind,
+            x1.into(),
+            y1.into(),
+            x2.into(),
+            y2.into(),
         ];
         fill(env, &out, &values)
     });
+}
+
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)] // The Kotlin declaration decides the arguments.
+pub extern "system" fn Java_io_github_gnsic_salep_core_NativeCore_dragKey<'local>(
+    mut env: EnvUnowned<'local>,
+    _this: JObject<'local>,
+    project: jlong,
+    clip: jlong,
+    from: jlong,
+    to: jlong,
+    playhead: jlong,
+    threshold: jlong,
+) -> jlong {
+    call(&mut env, |_| {
+        registry::with(project, |open| {
+            let (clip, playhead) = (ClipId(id(clip)), optional(playhead));
+            Ok(open.session.drag_key(clip, from, to, playhead, threshold)?)
+        })
+    })
 }
 
 #[unsafe(no_mangle)]

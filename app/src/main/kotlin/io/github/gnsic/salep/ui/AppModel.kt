@@ -17,6 +17,7 @@ import androidx.lifecycle.SavedStateHandle
 import io.github.gnsic.salep.core.Canvas
 import io.github.gnsic.salep.core.Clip
 import io.github.gnsic.salep.core.Command
+import io.github.gnsic.salep.core.Gesture
 import io.github.gnsic.salep.core.Grip
 import io.github.gnsic.salep.core.Landing
 import io.github.gnsic.salep.core.NativeCore
@@ -316,17 +317,17 @@ class AppModel(private val app: Application, private val savedState: SavedStateH
     fun canMovePicture(): Boolean = picture == null && drag == null && export == null && selectedPicture() != null
 
     /**
-     * Shows the selected picture moved by [dx] and [dy] and made [zoom] millionths as large. Nothing
-     * changes until [dropPicture]. Rust decides where it goes.
+     * Shows the selected picture after a [gesture]. Nothing changes until [dropPicture]. Rust decides
+     * where it goes.
      */
-    fun movePicture(dx: Long, dy: Long, zoom: Long, threshold: Long) {
+    fun movePicture(gesture: Gesture, threshold: Long) {
         if (isPictureDropped) return
         pause()
         val editing = project ?: return
         val state = editor ?: return
         val clip = selectedPicture() ?: return cancelPicture()
         try {
-            picture = editing.movePicture(clip, dx, dy, zoom, threshold)
+            picture = editing.movePicture(clip, frame, gesture, threshold)
         } catch (_: SalepCoreException) {
             // An undo that was still running has taken the clip away.
             return cancelPicture()
@@ -340,9 +341,7 @@ class AppModel(private val app: Application, private val savedState: SavedStateH
         isPictureDropped = true
         attempt {
             try {
-                if (editor?.clip(dropped.clip)?.placement != dropped.placement) {
-                    editNow { it.apply(Command.setPlacement(dropped.clip, dropped.placement)) }
-                }
+                editNow { it.apply(Command.drop(dropped)) }
             } finally {
                 isPictureDropped = false
                 picture = null
@@ -358,16 +357,13 @@ class AppModel(private val app: Application, private val savedState: SavedStateH
         seek(frame)
     }
 
-    /**
-     * Where the selected picture is on the canvas: left, top, width and height in 1/256 pixels. It is
-     * null if there is none, and during playback.
-     */
-    fun pictureRect(): LongArray? {
-        picture?.let { return it.rect }
+    /** Where the selected picture is on the canvas. It is null if there is none, and during playback. */
+    fun shownPicture(): PictureMove? {
+        picture?.let { return it }
         if (isPlaying) return null
         val clip = selectedPicture() ?: return null
         return try {
-            project?.movePicture(clip, dx = 0, dy = 0, zoom = 1_000_000, threshold = 0)?.rect
+            project?.movePicture(clip, frame, Gesture(0, 0), threshold = 0)
         } catch (_: SalepCoreException) {
             // An edit has just removed it. The new state arrives in a moment.
             null

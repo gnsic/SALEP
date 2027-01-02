@@ -64,7 +64,7 @@ class FrameRenderer(context: Context, mostDecoders: Int = Int.MAX_VALUE) : Close
         for (at in first until state.tracks.size) {
             val track = state.tracks[at]
             val status = project.resolveVideo(track.id, frame, values)
-            if (move != null && track.clipAt(frame)?.id == move.clip) use(move)
+            if (move != null && track.clipAt(frame)?.id == move.clip) move.putInto(values)
             if (status == NativeCore.VIDEO_PICTURE) videos++
             val layer = drawLayer(project, state, track, status)
             if (layer > shown) shown = layer
@@ -77,12 +77,6 @@ class FrameRenderer(context: Context, mostDecoders: Int = Int.MAX_VALUE) : Close
     private fun positionOf(track: Long, state: ProjectState): Int {
         for (at in state.tracks.indices) if (state.tracks[at].id == track) return at
         return 0
-    }
-
-    private fun use(move: PictureMove) {
-        // The letters get larger with their lines.
-        if (values[5] > 0) values[1] = values[1] * move.rect[2] / values[5]
-        move.rect.copyInto(values, 3)
     }
 
     private fun drawLayer(project: SavedProject, state: ProjectState, track: Track, status: Int): Shown {

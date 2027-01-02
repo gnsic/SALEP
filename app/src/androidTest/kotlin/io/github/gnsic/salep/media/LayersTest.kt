@@ -12,6 +12,7 @@ import io.github.gnsic.salep.core.Canvas
 import io.github.gnsic.salep.core.Clip
 import io.github.gnsic.salep.core.Command
 import io.github.gnsic.salep.core.Font
+import io.github.gnsic.salep.core.Gesture
 import io.github.gnsic.salep.core.Placement
 import io.github.gnsic.salep.core.ProjectStore
 import io.github.gnsic.salep.core.SavedProject
@@ -300,7 +301,7 @@ class LayersTest {
         val text = addText(words())
         for (clip in listOf(video, text)) {
             val before = draw(5).toBytes()
-            val move = project.movePicture(clip, dx = 40 * 256, dy = -20 * 256, zoom = 600_000, threshold = 0)
+            val move = project.movePicture(clip, 5, Gesture(dx = 40 * 256, dy = -20 * 256, zoom = 600_000), threshold = 0)
             assertEquals(Shown.PICTURE, renderer.draw(project, project.state, 5, move))
             val moved = read(renderer).toBytes()
             assertFalse("nothing has moved", before.contentEquals(moved))

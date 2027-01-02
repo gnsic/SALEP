@@ -34,6 +34,9 @@ class NativeCoreTest {
         """{"uri":"content://1","name":"a.mp4","durationUs":400000,"audioOriginUs":21000,""" +
             """"width":1920,"height":1080,"rotation":90}"""
 
+    /** What sines and cosines count in. */
+    private val one = 1L shl 30
+
     /** In decoding order, which differs from display order when a file has B-frames. */
     private val timestamps = longArrayOf(0, 3, 1, 2, 4, 5, 9, 7, 6, 8).map { it * 40_000 + 1_000 }.toLongArray()
 
@@ -157,7 +160,7 @@ class NativeCoreTest {
         }
         assertFails("unknownTrack") { project.addAsset(track = 9) }
         assertFails("nothingToRedo") { NativeCore.redo(project) }
-        assertFails("bufferTooSmall") { NativeCore.resolveVideo(project, 1, 0, LongArray(8)) }
+        assertFails("bufferTooSmall") { NativeCore.resolveVideo(project, 1, 0, LongArray(11)) }
         assertEquals("a refused call changed the project", before, project.snapshot())
 
         val overlap = assertThrows(SalepCoreException::class.java) {
@@ -176,7 +179,7 @@ class NativeCoreTest {
             assertFails("unknownProject") { NativeCore.projectSerialize(handle) }
             assertFails("unknownProject") { NativeCore.snapshot(handle) }
             assertFails("unknownProject") { NativeCore.undo(handle) }
-            assertFails("unknownProject") { NativeCore.resolveVideo(handle, 1, 0, LongArray(9)) }
+            assertFails("unknownProject") { NativeCore.resolveVideo(handle, 1, 0, LongArray(NativeCore.VIDEO_VALUES)) }
             assertFails("unknownProject") { NativeCore.projectClose(handle) }
         }
         next.snapshot()
@@ -231,11 +234,11 @@ class NativeCoreTest {
         val out = LongArray(NativeCore.VIDEO_VALUES) { -7 }
 
         assertEquals(NativeCore.VIDEO_GAP, NativeCore.resolveVideo(project, 1, 4, out))
-        assertArrayEquals(longArrayOf(0, 0, 0, 0, 0, 0, 0, 0, 160_000), out)
+        assertArrayEquals(longArrayOf(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 160_000), out)
 
         // Frame 7 is two frames into a clip that skips two. The sideways file fills the
         // upright canvas, measured in 1/256 pixels.
-        val picture = longArrayOf(2, 4, 161_000, 0, 0, 1080 * 256, 1920 * 256, 90, 280_000)
+        val picture = longArrayOf(2, 4, 161_000, 0, 0, 1080 * 256, 1920 * 256, 90, 0, one, 0, 280_000)
         assertEquals(NativeCore.VIDEO_PICTURE, NativeCore.resolveVideo(project, 1, 7, out))
         assertArrayEquals(picture, out)
 
@@ -243,7 +246,7 @@ class NativeCoreTest {
         val reopened = open(NativeCore.projectSerialize(project))
         assertTrue(""""hasIndex":false""" in reopened.snapshot())
         assertEquals(NativeCore.VIDEO_MISSING, NativeCore.resolveVideo(reopened, 1, 7, out))
-        assertArrayEquals(longArrayOf(2, 0, 0, 0, 0, 0, 0, 0, 280_000), out)
+        assertArrayEquals(longArrayOf(2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 280_000), out)
         assertFails("indexMismatch") { NativeCore.assetAttachIndex(reopened, 2, longArrayOf(1_000)) }
         NativeCore.assetAttachIndex(reopened, 2, timestamps)
         assertFails("indexAlreadyAttached") { NativeCore.assetAttachIndex(reopened, 2, timestamps) }
@@ -301,11 +304,11 @@ class NativeCoreTest {
 
         // The square image is as wide as the canvas.
         assertEquals(NativeCore.VIDEO_IMAGE, NativeCore.resolveVideo(project, 5, 4, out))
-        assertArrayEquals(longArrayOf(4, 0, 0, 0, 420 * 256, 1080 * 256, 1080 * 256, 0, 160_000), out)
+        assertArrayEquals(longArrayOf(4, 0, 0, 0, 420 * 256, 1080 * 256, 1080 * 256, 0, 0, one, 0, 160_000), out)
         assertEquals(NativeCore.VIDEO_GAP, NativeCore.resolveVideo(project, 5, 3, out))
         // The letters are a tenth of the canvas's width high.
         assertEquals(NativeCore.VIDEO_TEXT, NativeCore.resolveVideo(project, 7, 0, out))
-        assertArrayEquals(longArrayOf(8, 108 * 256, 0, 0, 0, 1080 * 256, 1920 * 256, 0, 0), out)
+        assertArrayEquals(longArrayOf(8, 108 * 256, 108 * 256, 0, 0, 1080 * 256, 1920 * 256, 0, 0, one, 0, 0), out)
 
         assertEquals(11, project.also { it.apply("""{"type":"addToLayer","asset":2,"start":6}""") }.addToLayer(sound, 0))
         val segments = LongArray(NativeCore.AUDIO_VALUES)
@@ -340,17 +343,101 @@ class NativeCoreTest {
         val project = layered()
         val before = project.snapshot()
         val out = LongArray(NativeCore.PICTURE_VALUES)
-        NativeCore.movePicture(project, 6, 54 * 256, 0, 500_000, 0, out)
-        val moved = longArrayOf(50_000, 0, 500_000, 324 * 256, 690 * 256, 540 * 256, 540 * 256)
+        val none = NativeCore.NONE
+        NativeCore.movePicture(project, 6, 4, 54 * 256, 0, 500_000, 0, 0, out)
+        val size = longArrayOf(540 * 256, 540 * 256)
+        val moved = longArrayOf(50_000, 0, 500_000, 0, 324 * 256, 690 * 256) + size +
+            longArrayOf(0, one, 0, none, none, 5_400, 0, 5_000, 0, 54_000, 54_000)
         assertArrayEquals(moved, out)
-        // Near the middle it snaps.
-        NativeCore.movePicture(project, 6, 54 * 256, 0, 500_000, 60 * 256, out)
-        assertArrayEquals(longArrayOf(0, 0, 500_000, 270 * 256, 690 * 256, 540 * 256, 540 * 256), out)
+        // Near the middle it snaps, and says where. So does an angle of almost 90 degrees.
+        NativeCore.movePicture(project, 6, 4, 54 * 256, 0, 500_000, 89_000, 60 * 256, out)
+        val snapped = longArrayOf(0, 0, 500_000, 90_000, 270 * 256, 690 * 256) + size +
+            longArrayOf(one, 0, 1, 540 * 256, 960 * 256, 0, 0, 5_000, 9_000, 54_000, 54_000)
+        assertArrayEquals(snapped, out)
 
-        assertFails("unknownClip") { NativeCore.movePicture(project, 99, 0, 0, 1_000_000, 0, out) }
-        assertFails("invalidPlacement") { NativeCore.movePicture(project, 6, 0, 0, 0, 0, out) }
-        assertFails("bufferTooSmall") { NativeCore.movePicture(project, 6, 0, 0, 1, 0, LongArray(6)) }
+        assertFails("unknownClip") { NativeCore.movePicture(project, 99, 4, 0, 0, 1_000_000, 0, 0, out) }
+        assertFails("frameOutOfRange") { NativeCore.movePicture(project, 6, -1, 0, 0, 1_000_000, 0, 0, out) }
+        assertFails("invalidPlacement") { NativeCore.movePicture(project, 6, 4, 0, 0, 0, 0, 0, out) }
+        assertFails("bufferTooSmall") { NativeCore.movePicture(project, 6, 4, 0, 0, 1, 0, 0, LongArray(18)) }
         assertEquals(before, project.snapshot())
+    }
+
+    @Test
+    fun picturesAreAdjustedInHundredths() {
+        val project = layered()
+        val before = project.snapshot()
+        val out = LongArray(NativeCore.PICTURE_VALUES)
+        fun adjust(part: Int, how: Int, value: Long): List<Long> {
+            NativeCore.adjustPicture(project, 6, 4, part, how, value, out)
+            return out.take(4)
+        }
+        // A tenth of the canvas is 108 pixels across and 192 down.
+        assertEquals(listOf<Long>(100_000, 0, 1_000_000, 0), adjust(NativeCore.PART_X, NativeCore.ADJUST_TO, 10_800))
+        assertEquals(listOf<Long>(0, -100_000, 1_000_000, 0), adjust(NativeCore.PART_Y, NativeCore.ADJUST_BY, -19_200))
+        assertEquals(listOf<Long>(0, 0, 1_001_000, 0), adjust(NativeCore.PART_SCALE, NativeCore.ADJUST_BY, 10))
+        assertEquals(listOf<Long>(0, 0, 1_000_000, 30_000), adjust(NativeCore.PART_ANGLE, NativeCore.ADJUST_TO, 3_000))
+        assertEquals("sine, cosine and the shown angle", listOf<Long>(536_870_912, 929_887_697, 3_000), listOf(out[8], out[9], out[16]))
+
+        assertFails("invalidPart") { NativeCore.adjustPicture(project, 6, 4, 4, NativeCore.ADJUST_BY, 0, out) }
+        assertFails("invalidAdjust") { NativeCore.adjustPicture(project, 6, 4, NativeCore.PART_X, 2, 0, out) }
+        assertFails("bufferTooSmall") { NativeCore.adjustPicture(project, 6, 4, 0, 0, 0, LongArray(18)) }
+        assertEquals(before, project.snapshot())
+    }
+
+    @Test
+    fun keysAnimateAPicture() {
+        val project = layered()
+        val none = NativeCore.NONE
+        val out = LongArray(NativeCore.KEY_VALUES) { -7 }
+        fun info(property: Int, frame: Long): List<Long> {
+            NativeCore.keyInfo(project, 6, property, frame, out)
+            return out.toList()
+        }
+        assertEquals(listOf<Long>(0, 0, none, none, 0, 0, 0, 0, 0), info(NativeCore.PROPERTY_ANGLE, 10))
+
+        // The image is on the frames from 4 on. It turns by 90 degrees up to frame 24.
+        project.apply("""{"type":"addKey","clip":6,"frame":4,"property":"angle"}""")
+        project.apply("""{"type":"addKey","clip":6,"frame":24,"property":"angle"}""")
+        project.apply("""{"type":"setValues","clip":6,"frame":24,"values":{"angle":90000}}""")
+        val line = NativeCore.CURVE_LINEAR.toLong()
+        assertEquals(listOf(1, 1, none, 24, line, 0, 0, 0, 0), info(NativeCore.PROPERTY_ANGLE, 4))
+        assertEquals(listOf(1, 0, 4, 24, line, 0, 0, 0, 0), info(NativeCore.PROPERTY_ANGLE, 14))
+        assertEquals(listOf<Long>(1, 1, 4, none, 0, 0, 0, 0, 0), info(NativeCore.PROPERTY_ANGLE, 24))
+        assertEquals(0L, info(NativeCore.PROPERTY_POSITION, 4)[0])
+        assertEquals(0L, info(NativeCore.PROPERTY_SCALE, 4)[0])
+
+        val shown = LongArray(NativeCore.VIDEO_VALUES)
+        assertEquals(NativeCore.VIDEO_IMAGE, NativeCore.resolveVideo(project, 5, 14, shown))
+        // 45 degrees, and soft edges.
+        assertEquals(listOf<Long>(759_250_125, 759_250_125, 1), shown.slice(8..10))
+        project.apply("""{"type":"setCurve","clip":6,"frame":14,"property":"angle","curve":"hold"}""")
+        assertEquals(NativeCore.CURVE_HOLD.toLong(), info(NativeCore.PROPERTY_ANGLE, 14)[4])
+        NativeCore.resolveVideo(project, 5, 14, shown)
+        assertEquals(listOf(0, one, 1), shown.slice(8..10))
+        project.apply("""{"type":"setCurve","clip":6,"frame":4,"property":"angle","curve":[420,0,580,1000]}""")
+        assertEquals(listOf<Long>(NativeCore.CURVE_BEZIER.toLong(), 420, 0, 580, 1000), info(NativeCore.PROPERTY_ANGLE, 4).drop(4))
+
+        val before = project.snapshot()
+        assertTrue(before, """"keys":[{"clip":6,"frames":[4,24]}]""" in before)
+        assertEquals(20, NativeCore.dragKey(project, 6, 24, 18, 20, 2))
+        assertEquals(18, NativeCore.dragKey(project, 6, 24, 18, none, 2))
+        assertEquals(5, NativeCore.dragKey(project, 6, 24, 1, none, 2))
+        assertFails("unknownKey") { NativeCore.dragKey(project, 6, 23, 18, none, 2) }
+        assertFails("invalidProperty") { info(3, 4) }
+        assertFails("bufferTooSmall") { NativeCore.keyInfo(project, 6, 0, 4, LongArray(8)) }
+        assertEquals(before, project.snapshot())
+
+        project.apply("""{"type":"moveKeys","clip":6,"from":24,"to":5}""")
+        assertFails("keyOverlap") { project.apply("""{"type":"moveKeys","clip":6,"from":5,"to":4}""") }
+        assertFails("keyOutsideClip") { project.apply("""{"type":"addKey","clip":6,"frame":3,"property":"angle"}""") }
+        assertFails("wrongLayer") {
+            val clip = project.addToLayer(sound, 0) + 2
+            project.apply("""{"type":"addKey","clip":$clip,"frame":3,"property":"angle"}""")
+        }
+        project.apply("""{"type":"clearKeys","clip":6,"frame":5,"property":"angle"}""")
+        val file = NativeCore.projectSerialize(project)
+        assertTrue(""""angle": 90000""" in file.decodeToString())
+        assertArrayEquals(file, NativeCore.projectSerialize(open(file)))
     }
 
     @Test

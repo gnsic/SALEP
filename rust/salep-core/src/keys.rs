@@ -100,6 +100,11 @@ impl Curve {
 }
 
 impl Bezier {
+    /// The numbers that were given to [`Curve::bezier`].
+    pub fn numbers(self) -> [i32; 4] {
+        self.0
+    }
+
     /// The value at a time. Both count in [`ONE`].
     fn at(self, time: i128) -> i128 {
         let [x1, y1, x2, y2] = self.0.map(i128::from);

@@ -359,7 +359,10 @@ One Kotlin object, `io.github.gnsic.salep.core.NativeCore`, declares every `exte
 | `filmstrip(handle, asset, start, length, sourceIn, from, to, atLeast, out)` | Thumbnail count; fills `out` if it is large enough for all of them (section 6) |
 | `rulerStep(handle, atLeast)` | The smallest round distance between ruler marks that is at least `atLeast` frames: a whole fraction of a second, or a usual number of seconds, minutes or hours |
 | `lowestVisible(handle, frame)` | The lowest layer that can be seen (section 3), or `NONE`. Drawing starts there. |
-| `movePicture(handle, clip, dx, dy, zoom, threshold, out)` | Nothing; fills `out` with the placement and the rectangle of a picture that fingers have moved (section 3) |
+| `movePicture(handle, clip, frame, dx, dy, zoom, turn, threshold, out)` | Nothing; fills `out` with where a picture goes that fingers move from its place at a frame (section 3) |
+| `adjustPicture(handle, clip, frame, part, how, value, out)` | Nothing; fills `out` in the same way after one number has changed: x, y, size or angle, by or to a number of hundredths |
+| `keyInfo(handle, clip, property, frame, out)` | Nothing; fills `out` with what to show about the keys of a property at a frame (section 2.7) |
+| `dragKey(handle, clip, from, to, playhead, threshold)` | The frame where the keys at `from` would land, for `moveKeys` (section 4.3) |
 | `resolveVideo(handle, track, frame, out)` | Status; fills `out` |
 | `resolveAudio(handle, track, startFrame, endFrame, out)` | Segment count; fills `out` if it is large enough for all of them |
 | `sampleAt(handle, frame)` | The first audio sample of a frame (section 2.3) |
@@ -369,15 +372,17 @@ One Kotlin object, `io.github.gnsic.salep.core.NativeCore`, declares every `exte
 
 All JSON crosses as UTF-8 bytes, because JNI strings store emoji differently.
 
-**State** is JSON: the project plus its length in frames, a revision number, whether undo and redo are available and whether they change the frame rate, and, for each asset, its usable length, its upright size and whether its timestamp table is attached. A command looks like `{"type":"split","clip":3,"at":120}`.
+**State** is JSON: the project plus its length in frames, a revision number, whether undo and redo are available and whether they change the frame rate, the timeline frames with keys of each animated clip, and, for each asset, its usable length, its upright size and whether its timestamp table is attached. A command looks like `{"type":"split","clip":3,"at":120}`.
 
 **Per-frame calls** fill a reused `LongArray`, so playback allocates nothing:
-- `resolveVideo`: asset ID, source frame index, source timestamp in the file, x, y, width and height in 1/256 canvas pixels, rotation, and output timestamp. The rectangle is for the upright picture (section 3.1). The status says whether the frame is a picture of a video, an image, a text, a gap or missing media. An image has no source frame. For a text, the first two numbers are the clip ID and the height of the letters in 1/256 canvas pixels.
+- `resolveVideo`: asset ID, source frame index, source timestamp in the file, x, y, width and height in 1/256 canvas pixels, rotation, sine and cosine of the turn in 1/2^30, whether its edges are soft, and output timestamp. The rectangle is for the upright picture (section 3.1), before it is turned (section 3.2). The status says whether the frame is a picture of a video, an image, a text, a gap or missing media. An image has no source frame. For a text, the first three numbers are the clip ID, the height of the letters in 1/256 canvas pixels, and the largest height that they have in the whole clip.
 - `resolveAudio`: for each segment, asset ID, timeline sample, source sample and sample count. The source sample counts from the start of the audio track, with the audio/video offset already applied (section 2.5). It can be negative, which means silence.
 
 **Calls while a finger moves** return numbers in the same way:
 - `drag` and `place`: start, length, and frames skipped in the media.
 - `filmstrip`: for each thumbnail, its first timeline frame, the frame after its last, source frame index, and source timestamp in the file. It takes the clip's numbers instead of its ID, so it also works for a clip that is being dragged.
+- `movePicture` and `adjustPicture`: both offsets, scale and angle; the rectangle, sine, cosine and soft edges as in `resolveVideo`; the upright and the level guide that it snapped to, or `NONE`; and for people, in hundredths: x and y in pixels from the middle of the canvas, percent, degrees, width and height.
+- `keyInfo`: whether there are keys at all, whether one is at the frame, the frames of the keys before and after it or `NONE`, and the curve: none, steady, hold or Bézier, with its four numbers.
 
 **Safety rules**
 - Handles are registry IDs, never raw pointers. A closed or invalid handle throws an exception.

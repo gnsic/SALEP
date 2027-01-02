@@ -41,16 +41,95 @@ enum class Align(internal val code: String) { LEFT("left"), CENTER("center"), RI
 /** What a text clip says. [size] is in millionths of the canvas's shorter side, and [color] is RGB. */
 data class Text(val text: String, val font: Font, val size: Int, val color: Int, val align: Align)
 
-/** Where a picture goes. Offsets are in millionths of the canvas, and [scale] in millionths. */
-data class Placement(val fills: Boolean, val offsetX: Int, val offsetY: Int, val scale: Int) {
+/**
+ * Where a picture goes. Offsets are in millionths of the canvas, [scale] in millionths, and [angle] is
+ * clockwise in thousandths of a degree.
+ */
+data class Placement(val fills: Boolean, val offsetX: Int, val offsetY: Int, val scale: Int, val angle: Int = 0) {
     companion object {
         /** In the middle of the canvas, as large as fits, or so large that it covers all of it. */
         fun middle(fills: Boolean) = Placement(fills, 0, 0, 1_000_000)
     }
 }
 
-/** Where fingers move the picture of a [clip]. [rect] is its left, top, width and height in 1/256 pixels. */
-class PictureMove(val clip: Long, val placement: Placement, val rect: LongArray)
+/** What fingers do to a picture: see [NativeCore.movePicture]. */
+data class Gesture(val dx: Long, val dy: Long, val zoom: Long = 1_000_000, val turn: Long = 0)
+
+/** A number of a placement that can be changed on its own. [code] is its name in Rust. */
+enum class Part(internal val code: Int, val property: Property) {
+    X(NativeCore.PART_X, Property.POSITION),
+    Y(NativeCore.PART_Y, Property.POSITION),
+    SCALE(NativeCore.PART_SCALE, Property.SCALE),
+    ANGLE(NativeCore.PART_ANGLE, Property.ANGLE),
+}
+
+/** What can have keys. [number] and [code] are its names in Rust. */
+enum class Property(internal val number: Int, internal val code: String) {
+    POSITION(NativeCore.PROPERTY_POSITION, "position"),
+    SCALE(NativeCore.PROPERTY_SCALE, "scale"),
+    ANGLE(NativeCore.PROPERTY_ANGLE, "angle"),
+}
+
+/** How a value gets from one key to the next. */
+sealed interface Curve {
+    data object Linear : Curve
+
+    data object Hold : Curve
+
+    /** The two handles in thousandths: time and value of the first one, and of the second one. */
+    data class Bezier(val x1: Int, val y1: Int, val x2: Int, val y2: Int) : Curve
+}
+
+/** What there is to show about the keys of a property at one frame. */
+data class KeyInfo(
+    val isAnimated: Boolean,
+    val isKey: Boolean,
+    /** The keys before and after it. */
+    val previous: Long?,
+    val next: Long?,
+    /** How the value changes here, if it is on its way to another key. */
+    val curve: Curve?,
+)
+
+/** Where the picture of a [clip] is at [frame], or goes from there. Rust works out all of it. */
+class PictureMove(val clip: Long, val frame: Long, fills: Boolean, private val values: LongArray) {
+    val placement = Placement(fills, values[0].toInt(), values[1].toInt(), values[2].toInt(), values[3].toInt())
+
+    /** Left, top, width and height in 1/256 pixels, before it is turned around its middle. */
+    val rect: LongArray = values.copyOfRange(4, 8)
+
+    /** The turn, as sine and cosine. */
+    val sin: Float get() = values[8].toFloat() / TURN_ONE
+    val cos: Float get() = values[9].toFloat() / TURN_ONE
+
+    /** Changes what [NativeCore.resolveVideo] has written to [shown], so that it is drawn here. */
+    fun putInto(shown: LongArray) {
+        // The letters get larger with their lines, and only an animated text has other sizes too.
+        if (shown[5] > 0) {
+            val isStill = shown[1] == shown[2]
+            shown[1] = shown[1] * rect[2] / shown[5]
+            if (isStill) shown[2] = shown[1]
+        }
+        values.copyInto(shown, 3, 4, 8)
+        values.copyInto(shown, 8, 8, 11)
+    }
+
+    /** The lines it snapped to, in 1/256 pixels from the left and from the top of the canvas. */
+    val guideX: Long? get() = values[11].takeIf { it != NativeCore.NONE }
+    val guideY: Long? get() = values[12].takeIf { it != NativeCore.NONE }
+
+    /** A number in hundredths of a pixel, a percent or a degree. */
+    fun shown(part: Part): Long = values[13 + part.code]
+
+    /** The size of the picture in hundredths of a pixel. */
+    val width: Long get() = values[17]
+    val height: Long get() = values[18]
+
+    internal companion object {
+        /** What sines and cosines count in. */
+        const val TURN_ONE = 1L shl 30
+    }
+}
 
 /**
  * Imported media. Without its index, [hasIndex] is false and nothing can be shown from it.
@@ -82,6 +161,8 @@ data class Clip(
     val sourceIn: Long,
     val placement: Placement,
     val text: Text? = null,
+    /** The timeline frames with keys, without those that the clip hides. */
+    val keys: List<Long> = emptyList(),
 ) {
     val fills: Boolean get() = placement.fills
 
@@ -153,6 +234,10 @@ data class ProjectState(
             val project = state.getJSONObject("project")
             val canvas = project.getJSONObject("canvas")
             val rate = project.getJSONObject("timebase").let { it.getInt("num") to it.getInt("den") }
+            val keys = state.getJSONArray("keys").objects().associate {
+                val frames = it.getJSONArray("frames")
+                it.getLong("clip") to (0 until frames.length()).map(frames::getLong)
+            }
             val media = state.getJSONArray("media").objects().associateBy { it.getLong("asset") }
             return ProjectState(
                 name = project.getString("name"),
@@ -175,7 +260,7 @@ data class ProjectState(
                 tracks = project.getJSONArray("tracks").objects().map {
                     Track(
                         it.getLong("id"), kind(it.getString("kind")), it.optInt("volume", 100),
-                        it.getJSONArray("clips").objects().map(::clip),
+                        it.getJSONArray("clips").objects().map { clip -> clip(clip, keys) },
                     )
                 },
             )
@@ -183,16 +268,17 @@ data class ProjectState(
 
         private fun kind(code: String) = TrackKind.entries.first { it.code == code }
 
-        private fun clip(json: JSONObject) = Clip(
+        private fun clip(json: JSONObject, keys: Map<Long, List<Long>>) = Clip(
             id = json.getLong("id"),
             asset = json.optLong("asset"),
             start = json.getLong("start"),
             length = json.getLong("length"),
             sourceIn = json.getLong("sourceIn"),
             placement = json.getJSONObject("placement").let {
-                Placement(it.getString("mode") == Command.FILL, it.getInt("offsetX"), it.getInt("offsetY"), it.getInt("scale"))
+                Placement(it.getString("mode") == Command.FILL, it.getInt("offsetX"), it.getInt("offsetY"), it.getInt("scale"), it.optInt("angle"))
             },
             text = json.optJSONObject("text")?.let(::text),
+            keys = keys[json.getLong("id")].orEmpty(),
         )
 
         private fun text(json: JSONObject) = Text(
@@ -227,8 +313,47 @@ object Command {
             .put("mode", if (placement.fills) FILL else FIT)
             .put("offsetX", placement.offsetX)
             .put("offsetY", placement.offsetY)
-            .put("scale", placement.scale),
+            .put("scale", placement.scale)
+            .put("angle", placement.angle),
     )
+
+    /**
+     * Saves where a picture was moved to. Values with keys get one at its frame, unless they are still
+     * the same. The others change in the whole clip.
+     */
+    fun drop(move: PictureMove): JSONObject = atFrame("setValues", move.clip, move.frame).put(
+        "values",
+        JSONObject()
+            .put("position", JSONArray(listOf(move.placement.offsetX, move.placement.offsetY)))
+            .put("scale", move.placement.scale)
+            .put("angle", move.placement.angle),
+    )
+
+    /** Keeps what is seen at [frame] there, so that it can change before and after it. */
+    fun addKey(clip: Long, frame: Long, property: Property): JSONObject =
+        atFrame("addKey", clip, frame).put("property", property.code)
+
+    fun deleteKey(clip: Long, frame: Long, property: Property): JSONObject =
+        atFrame("deleteKey", clip, frame).put("property", property.code)
+
+    /** Removes all keys of a property. It stays as it is at [frame]. */
+    fun clearKeys(clip: Long, frame: Long, property: Property): JSONObject =
+        atFrame("clearKeys", clip, frame).put("property", property.code)
+
+    /** Moves all keys at one frame. */
+    fun moveKeys(clip: Long, from: Long, to: Long): JSONObject =
+        onClip("moveKeys", clip).put("from", from).put("to", to)
+
+    /** Changes how a property gets from the key at or before [frame] to the next one. */
+    fun setCurve(clip: Long, frame: Long, property: Property, curve: Curve): JSONObject =
+        atFrame("setCurve", clip, frame).put("property", property.code).put(
+            "curve",
+            when (curve) {
+                Curve.Linear -> "linear"
+                Curve.Hold -> "hold"
+                is Curve.Bezier -> JSONArray(listOf(curve.x1, curve.y1, curve.x2, curve.y2))
+            },
+        )
 
     /** Adds all of an asset at [start], on the highest layer that is free there or on a new one. */
     fun addToLayer(asset: Long, start: Long): JSONObject =
@@ -277,6 +402,8 @@ object Command {
     private fun onTrack(type: String, track: Long) = JSONObject().put("type", type).put("track", track)
 
     private fun onClip(type: String, clip: Long) = JSONObject().put("type", type).put("clip", clip)
+
+    private fun atFrame(type: String, clip: Long, frame: Long) = onClip(type, clip).put("frame", frame)
 
     private const val FIT = "fit"
     internal const val FILL = "fill"
@@ -349,16 +476,45 @@ class Project private constructor(private val handle: Long) : Closeable {
         return Landing(to, clip.copy(start = span[0], length = span[1], sourceIn = span[2]))
     }
 
-    /**
-     * Where the picture of [clip] goes when fingers move it by [dx] and [dy] and make it [zoom] millionths
-     * as large. Distances are in 1/256 canvas pixels.
-     */
-    fun movePicture(clip: Clip, dx: Long, dy: Long, zoom: Long, threshold: Long): PictureMove {
+    /** Where the picture of [clip] goes when fingers move it from where it is at [frame]. */
+    fun movePicture(clip: Clip, frame: Long, gesture: Gesture, threshold: Long): PictureMove {
         val out = LongArray(NativeCore.PICTURE_VALUES)
-        NativeCore.movePicture(handle, clip.id, dx, dy, zoom, threshold, out)
-        val placement = Placement(clip.fills, out[0].toInt(), out[1].toInt(), out[2].toInt())
-        return PictureMove(clip.id, placement, out.copyOfRange(3, out.size))
+        val (dx, dy, zoom, turn) = gesture
+        NativeCore.movePicture(handle, clip.id, frame, dx, dy, zoom, turn, threshold, out)
+        return PictureMove(clip.id, frame, clip.fills, out)
     }
+
+    /**
+     * Where the picture of [clip] goes when one number of its placement at [frame] becomes [value]
+     * hundredths, or goes up by that with [isStep].
+     */
+    fun adjustPicture(clip: Clip, frame: Long, part: Part, value: Long, isStep: Boolean): PictureMove {
+        val out = LongArray(NativeCore.PICTURE_VALUES)
+        val how = if (isStep) NativeCore.ADJUST_BY else NativeCore.ADJUST_TO
+        NativeCore.adjustPicture(handle, clip.id, frame, part.code, how, value, out)
+        return PictureMove(clip.id, frame, clip.fills, out)
+    }
+
+    fun keyInfo(clip: Long, property: Property, frame: Long): KeyInfo {
+        val out = LongArray(NativeCore.KEY_VALUES)
+        NativeCore.keyInfo(handle, clip, property.number, frame, out)
+        return KeyInfo(
+            isAnimated = out[0] != 0L,
+            isKey = out[1] != 0L,
+            previous = out[2].takeIf { it != NativeCore.NONE },
+            next = out[3].takeIf { it != NativeCore.NONE },
+            curve = when (out[4].toInt()) {
+                NativeCore.CURVE_LINEAR -> Curve.Linear
+                NativeCore.CURVE_HOLD -> Curve.Hold
+                NativeCore.CURVE_BEZIER -> Curve.Bezier(out[5].toInt(), out[6].toInt(), out[7].toInt(), out[8].toInt())
+                else -> null
+            },
+        )
+    }
+
+    /** Where the keys at [from] would be if the finger that drags them let go at [to]. */
+    fun dragKey(clip: Long, from: Long, to: Long, playhead: Long, threshold: Long): Long =
+        NativeCore.dragKey(handle, clip, from, to, playhead, threshold)
 
     /**
      * The thumbnails of [clip] from frame [from] up to but not including [to], each for at least

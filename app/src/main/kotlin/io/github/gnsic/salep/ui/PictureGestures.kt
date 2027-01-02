@@ -16,6 +16,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.unit.dp
 import io.github.gnsic.salep.core.Canvas as ProjectCanvas
+import io.github.gnsic.salep.core.Gesture
 import io.github.gnsic.salep.ui.kit.Palette
 import kotlin.math.abs
 import kotlin.math.roundToLong
@@ -30,7 +31,7 @@ private val SnapDistance = 8.dp
 @Composable
 fun PictureOutline(model: AppModel, canvas: ProjectCanvas, modifier: Modifier) {
     Canvas(modifier.clipToBounds()) {
-        val rect = model.pictureRect() ?: return@Canvas
+        val rect = model.shownPicture()?.rect ?: return@Canvas
         val scale = size.width / (canvas.width * UNITS)
         val corner = Offset(rect[0] * scale, rect[1] * scale)
         val shape = Size(rect[2] * scale, rect[3] * scale)
@@ -68,9 +69,11 @@ suspend fun PointerInputScope.movePicture(model: AppModel, canvas: ProjectCanvas
             if (!isMoving) continue
             event.changes.forEach { it.consume() }
             model.movePicture(
-                dx = (pan.x * units).roundToLong(),
-                dy = (pan.y * units).roundToLong(),
-                zoom = (zoom * 1_000_000.0).roundToLong(),
+                Gesture(
+                    dx = (pan.x * units).roundToLong(),
+                    dy = (pan.y * units).roundToLong(),
+                    zoom = (zoom * 1_000_000.0).roundToLong(),
+                ),
                 threshold = (SnapDistance.toPx() * units).roundToLong(),
             )
         }
