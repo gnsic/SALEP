@@ -57,6 +57,7 @@
     <string name="volume">Volume %1$d%%</string>
     <string name="volume_of">Volume of %1$s</string>
 
+    <string name="new_text">New text</string>
     <string name="add_text">Add text</string>
     <string name="edit_text">Edit text</string>
     <string name="save">Save</string>

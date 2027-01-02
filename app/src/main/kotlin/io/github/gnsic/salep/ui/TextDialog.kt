@@ -80,7 +80,7 @@ fun TextDialog(model: AppModel, clip: Clip?, onDismiss: () -> Unit) {
     var align by rememberSaveable { mutableStateOf(old?.align ?: Align.CENTER) }
     ClearProblemOnChange(model, words.text, font, size, color, align)
     Dialog(
-        stringResource(if (clip == null) R.string.add_text else R.string.edit_text),
+        stringResource(if (clip == null) R.string.new_text else R.string.edit_text),
         onDismiss,
         actions = {
             Button(stringResource(R.string.cancel), onDismiss)
