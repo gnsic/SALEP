@@ -137,6 +137,26 @@ class SoundTest {
         }
     }
 
+    /** These clips start with their media, so their sound must not move at all. */
+    @Test
+    fun anotherFrameRateChangesNotOneSample() {
+        for (clip in listOf("audio-late", "audio-early")) {
+            for (timebase in listOf(Timebase.FPS_23_976, Timebase.FPS_25, Timebase.FPS_60)) {
+                project.close()
+                use(Timebase.FPS_30)
+                import(clip)
+                project.apply(Command.split(project.state.clips.single().id, 21))
+                val before = whole()
+                project.apply(Command.setTimebase(timebase))
+                val after = whole()
+                // The end can move by half a frame.
+                val both = minOf(before.size, after.size)
+                assertTrue("$clip: ${before.size - both} and ${after.size - both}", both > before.size * 0.95)
+                assertArrayEquals("$clip at ${timebase.label} fps", before.copyOf(both), after.copyOf(both))
+            }
+        }
+    }
+
     /** Playback can start anywhere. */
     @Test
     fun startingInTheMiddleSoundsTheSame() {

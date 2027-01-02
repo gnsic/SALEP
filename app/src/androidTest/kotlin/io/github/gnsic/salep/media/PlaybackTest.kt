@@ -132,6 +132,29 @@ class PlaybackTest {
         assertTrue("$took ms instead of 3000 ms", abs(took - 3_000) < 150)
     }
 
+    @Test
+    fun playbackFollowsAnotherFrameRate() {
+        // Silence, so that even a slow computer never runs out of sound.
+        import()
+        project.apply(Command.drop(project.state.clips.single().id, Grip.CLIP, 300))
+        project.apply(Command.setTimebase(Timebase.FPS_60))
+        val run = playback.play(project, project.state, 0)
+        fun timeAt(frame: Long): Long {
+            while (run.frame() < frame) SystemClock.sleep(1)
+            return SystemClock.elapsedRealtimeNanos() / 1_000_000
+        }
+        val took = -timeAt(60) + timeAt(240)
+        assertTrue("$took ms instead of 3000 ms", abs(took - 3_000) < 150)
+        playback.stop()
+
+        // Every picture of the video is there for two frames now.
+        assertEquals(600, project.state.clips.single().start)
+        withWindow({ run }) {
+            preview.show(project, project.state, 625)
+            awaitPicture(12)
+        }
+    }
+
     /** At first a sound card reports places where it only stands still. The clock must not run ahead. */
     @Test
     fun theClockIsRightFromTheStart() {

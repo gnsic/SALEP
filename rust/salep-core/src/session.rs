@@ -43,6 +43,9 @@ struct SchemaVersion {
 #[serde(rename_all = "camelCase")]
 struct State {
     project: ProjectFile,
+    /// The app has to stop playback before the frame numbers change.
+    undo_changes_rate: bool,
+    redo_changes_rate: bool,
     length: Frame,
     revision: u64,
     can_undo: bool,
@@ -65,13 +68,11 @@ struct Media {
 ///
 /// Undo only moves between values of [`Project`]. Everything else here is outside the
 /// history on purpose:
-/// - `timebase` is locked when the project is created.
 /// - `next_id` only goes up, so an ID is never used twice.
 /// - `indexes` keeps every timestamp table until the project closes, so undoing and
 ///   redoing an import never has to read the media again.
 #[derive(Debug)]
 pub struct Session {
-    timebase: Timebase,
     next_id: u64,
     indexes: HashMap<AssetId, Vec<i64>>,
     revision: u64,
@@ -90,11 +91,12 @@ impl Session {
         };
         let project = Project {
             name: name.trim().to_owned(),
+            timebase,
             canvas,
             assets: Vec::new(),
             tracks: vec![Arc::new(track)],
         };
-        Self::new(timebase, 2, project)
+        Self::new(2, project)
     }
 
     /// Opens a project file. Its timestamp tables have to be attached afterwards.
@@ -106,17 +108,17 @@ impl Session {
         let file: ProjectFile = serde_json::from_slice(json)?;
         let project = Project {
             name: file.name,
+            timebase: file.timebase,
             canvas: file.canvas,
             assets: file.assets,
             tracks: file.tracks,
         };
-        Self::new(file.timebase, file.next_id, project)
+        Self::new(file.next_id, project)
     }
 
-    fn new(timebase: Timebase, next_id: u64, project: Project) -> Result<Self, Error> {
-        project.check(timebase, next_id)?;
+    fn new(next_id: u64, project: Project) -> Result<Self, Error> {
+        project.check(next_id)?;
         Ok(Self {
-            timebase,
             next_id,
             indexes: HashMap::new(),
             revision: 0,
@@ -130,7 +132,7 @@ impl Session {
         ProjectFile {
             schema_version: SCHEMA_VERSION,
             name: self.current.name.clone(),
-            timebase: self.timebase,
+            timebase: self.timebase(),
             canvas: self.current.canvas,
             next_id: self.next_id,
             assets: self.current.assets.clone(),
@@ -151,7 +153,7 @@ impl Session {
             let (width, height) = asset.upright();
             Ok(Media {
                 asset: asset.id,
-                length: asset.check(self.timebase)?,
+                length: asset.check(self.timebase())?,
                 has_index: self.indexes.contains_key(&asset.id),
                 width,
                 height,
@@ -159,6 +161,8 @@ impl Session {
         };
         Ok(serde_json::to_vec(&State {
             project: self.file(),
+            undo_changes_rate: self.changes_rate(self.undo.back()),
+            redo_changes_rate: self.changes_rate(self.redo.last()),
             length: self.length(),
             revision: self.revision,
             can_undo: self.can_undo(),
@@ -172,22 +176,26 @@ impl Session {
         })?)
     }
 
-    /// The locked frame rate.
+    /// The frame rate.
     pub fn timebase(&self) -> Timebase {
-        self.timebase
+        self.current.timebase
     }
 
     /// The first audio sample of a frame, for playback.
     pub fn sample_at(&self, frame: Frame) -> Result<i64, Error> {
         check_frame(frame)?;
-        narrow(self.timebase.samples(frame))
+        narrow(self.current.timebase.samples(frame))
     }
 
     /// The frame to show while `sample` is heard.
     pub fn frame_at_sample(&self, sample: i64) -> Result<Frame, Error> {
-        let frame = narrow(self.timebase.frame_at_sample(sample))?;
+        let frame = narrow(self.current.timebase.frame_at_sample(sample))?;
         check_frame(frame)?;
         Ok(frame)
+    }
+
+    fn changes_rate(&self, to: Option<&Project>) -> bool {
+        to.is_some_and(|project| project.timebase != self.timebase())
     }
 
     /// The current state.
@@ -256,7 +264,7 @@ impl Session {
                 start,
                 length,
                 source_in,
-            } = snap::place(project.track(track)?, &asset, self.timebase, frame)?;
+            } = snap::place(project.track(track)?, &asset, self.timebase(), frame)?;
             let command = Command::InsertClip {
                 track,
                 asset: id,
@@ -299,7 +307,7 @@ impl Session {
     /// Checks a new state and makes it current. A state that is no different is not an
     /// undo step.
     fn commit(&mut self, project: Project, next_id: u64) -> Result<(), Error> {
-        project.check(self.timebase, next_id)?;
+        project.check(next_id)?;
         if project == self.current {
             return Ok(());
         }
@@ -362,7 +370,7 @@ impl Session {
     ) -> Result<(Frame, Span), Error> {
         snap::drag(
             &self.current,
-            self.timebase,
+            self.timebase(),
             clip,
             grip,
             frame,
@@ -375,7 +383,7 @@ impl Session {
     /// clip. Otherwise it goes after the last clip.
     pub fn place(&self, track: TrackId, asset: AssetId, frame: Frame) -> Result<Span, Error> {
         let track = self.current.track(track)?;
-        snap::place(track, self.current.asset(asset)?, self.timebase, frame)
+        snap::place(track, self.current.asset(asset)?, self.timebase(), frame)
     }
 
     /// Replaces `out` with the pictures in the filmstrip of a clip, for the frames from `from`
@@ -394,13 +402,13 @@ impl Session {
     ) -> Result<(), Error> {
         let table = self.indexes.get(&asset).map(Vec::as_slice);
         let asset = self.current.asset(asset)?;
-        resolve::filmstrip(asset, table, self.timebase, clip, from, to, at_least, out)
+        resolve::filmstrip(asset, table, self.timebase(), clip, from, to, at_least, out)
     }
 
     /// What a track shows at a frame. This does not allocate.
     pub fn resolve_video(&self, track: TrackId, frame: Frame) -> Result<VideoFrame, Error> {
         let index = |id| self.indexes.get(&id).map(Vec::as_slice);
-        resolve::video(&self.current, self.timebase, index, track, frame)
+        resolve::video(&self.current, self.timebase(), index, track, frame)
     }
 
     /// Replaces `out` with what a track plays from `start` up to but not including `end`.
@@ -411,7 +419,7 @@ impl Session {
         end: Frame,
         out: &mut Vec<AudioSegment>,
     ) -> Result<(), Error> {
-        resolve::audio(&self.current, self.timebase, track, start, end, out)
+        resolve::audio(&self.current, self.timebase(), track, start, end, out)
     }
 }
 

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::Error;
 use crate::model::{AssetId, Canvas, Clip, ClipId, Project, Track, TrackId};
 use crate::placement::Placement;
-use crate::time::{Frame, check_frame};
+use crate::time::{Frame, Timebase, check_frame};
 
 /// One edit. Importing media is separate, because it also needs a timestamp table.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,6 +44,8 @@ pub enum Command {
     Rename { name: String },
     /// Changes the canvas size.
     SetCanvas { width: u32, height: u32 },
+    /// Changes the frame rate. Every cut moves to the nearest frame of the new one.
+    SetTimebase { num: u32, den: u32 },
     /// Changes where a clip's picture goes.
     SetPlacement { clip: ClipId, placement: Placement },
 }
@@ -75,6 +77,7 @@ impl Command {
                     start,
                     length,
                     source_in,
+                    hold: 0,
                     placement: Placement::default(),
                 };
                 insert_checked(track, clip)
@@ -138,11 +141,28 @@ impl Command {
                 project.canvas = Canvas { width, height };
                 Ok(())
             }
+            Self::SetTimebase { num, den } => set_timebase(project, Timebase::new(num, den)?),
             Self::SetPlacement { clip, placement } => {
                 edit(project, clip, |c| c.placement = placement)
             }
         }
     }
+}
+
+fn set_timebase(project: &mut Project, new: Timebase) -> Result<(), Error> {
+    let old = std::mem::replace(&mut project.timebase, new);
+    if old == new {
+        return Ok(());
+    }
+    // Clips that were in order still are, and only touch where they did before.
+    for track in &mut project.tracks {
+        for clip in &mut Arc::make_mut(track).clips {
+            let asset = project.assets.iter().find(|a| a.id == clip.asset);
+            let usable = asset.ok_or(Error::UnknownAsset(clip.asset))?.check(new)?;
+            clip.change_rate(old, new, usable)?;
+        }
+    }
+    Ok(())
 }
 
 fn track_mut(project: &mut Project, id: TrackId) -> Result<&mut Track, Error> {

@@ -124,6 +124,23 @@ class ProjectStoreTest {
     }
 
     @Test
+    fun anEmptyProjectCanChangeItsRateBeforeItsFirstVideo() {
+        val project = create()
+        project.apply(Command.setTimebase(Timebase.FPS_60))
+        project.close()
+        assertEquals(Timebase.FPS_60 to 0, reopened(project.number).let { it.timebase to it.clips.size })
+
+        store().open(project.number).use { it.import(media("a.mp4"), index, 0) }
+        // Two seconds.
+        assertEquals(120, reopened(project.number).length)
+        store().open(project.number).use {
+            it.apply(Command.setTimebase(Timebase.FPS_25))
+            assertTrue(it.state.undoChangesRate)
+        }
+        assertEquals(Timebase.FPS_25 to 50L, reopened(project.number).let { it.timebase to it.length })
+    }
+
+    @Test
     fun anIndexThatCannotBeSavedIsSavedLater() {
         val project = create()
         val inTheWay = File(root, "${project.number}/index")

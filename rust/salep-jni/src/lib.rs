@@ -467,6 +467,22 @@ pub extern "system" fn Java_io_github_gnsic_salep_core_NativeCore_frameAtSample<
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_gnsic_salep_core_NativeCore_frameFrom<'local>(
+    mut env: EnvUnowned<'local>,
+    _this: JObject<'local>,
+    from_num: jint,
+    from_den: jint,
+    to_num: jint,
+    to_den: jint,
+    frame: jlong,
+) -> jlong {
+    call(&mut env, |_| {
+        let (from, to) = (timebase(from_num, from_den)?, timebase(to_num, to_den)?);
+        jlong::try_from(to.frame_from(from, frame)).map_err(|_| Error::FrameOutOfRange.into())
+    })
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_gnsic_salep_core_NativeCore_timecode<'local>(
     mut env: EnvUnowned<'local>,
     _this: JObject<'local>,

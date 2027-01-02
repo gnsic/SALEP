@@ -33,7 +33,9 @@
     <string name="change_canvas">Change canvas</string>
     <string name="frame_rate">%1$s fps</string>
     <string name="frame_rate_title">Frame rate</string>
-    <string name="frame_rate_explanation">Every cut lands on one of these frames, so you can\'t change this later.</string>
+    <string name="frame_rate_explanation">Every cut lands on one of these frames. You can change it later.</string>
+    <string name="change_frame_rate">Change frame rate</string>
+    <string name="change_frame_rate_explanation">Every cut moves to the nearest frame of the new rate, by half a frame at most. Undo brings the old cuts back exactly.</string>
     <string name="create_project">Create project</string>
 
     <string name="add_video">Add video</string>
@@ -90,6 +92,7 @@
     <string name="problem_no_video">There is no video in this file.</string>
     <string name="problem_unsupported">This phone can\'t play this kind of video.</string>
     <string name="problem_too_short">This video is shorter than one frame of the project.</string>
+    <string name="problem_clip_too_short">A clip is too short for this frame rate and would have no frame left. Make it longer or delete it first.</string>
     <string name="problem_timing">The frame times in this video are damaged, so it can\'t be edited exactly.</string>
     <string name="problem_newer">A newer version of SALEP made this project. Update the app to open it.</string>
     <string name="problem_damaged">This project file is damaged and can\'t be opened.</string>

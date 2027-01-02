@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.setValue
+import io.github.gnsic.salep.core.Timebase
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.roundToLong
@@ -25,6 +26,9 @@ class TimelineView(center: Double = 0.0, pixelsPerFrame: Float = 0f) {
         private set
 
     var width by mutableIntStateOf(0)
+
+    /** The frame rate that [center] and [pixelsPerFrame] count in. */
+    private var timebase: Timebase? = null
 
     /** Where a frame starts on the screen. */
     fun xOf(frame: Long): Float = (width / 2f + (frame - center) * pixelsPerFrame).toFloat()
@@ -48,6 +52,16 @@ class TimelineView(center: Double = 0.0, pixelsPerFrame: Float = 0f) {
     /** Shows [length] frames after the playhead, with room for a handle. */
     fun fit(length: Long, widestFrame: Float) {
         pixelsPerFrame = minOf(fitting(length), widestFrame)
+    }
+
+    /** Call this when the frame rate may have changed. Everything stays at its place on the screen. */
+    fun countIn(new: Timebase, widestFrame: Float) {
+        val old = timebase
+        timebase = new
+        if (old == null || old == new) return
+        val newFrames = new.num.toDouble() * old.den / (new.den.toDouble() * old.num)
+        center *= newFrames
+        pixelsPerFrame = minOf((pixelsPerFrame / newFrames).toFloat(), widestFrame)
     }
 
     /** Makes frames [factor] times as wide, from twice the project on screen to one thumbnail per frame. */

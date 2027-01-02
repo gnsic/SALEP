@@ -317,6 +317,16 @@ def main(apk, pictures):
     check_touch_targets("the editor")
     picture("4-editor")
 
+    tap("29.97 fps")
+    wait("Change frame rate")
+    check_touch_targets("the frame rate dialog")
+    picture("4-frame-rate-dialog")
+    tap("25")
+    tap("Change frame rate")
+    wait("25 fps", gone=["Change frame rate"])
+    tap("Undo")
+    wait("29.97 fps", gone=["25 fps"])
+
     tap(f"Canvas {tall}")
     wait("Change canvas")
     check_touch_targets("the canvas dialog")

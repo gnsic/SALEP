@@ -57,12 +57,12 @@ The app version is written once, in the root `Cargo.toml`. Gradle reads it from 
 - Native library: `libsalep_jni.so`
 - License: GPL-3.0-or-later
 - ABIs: release `arm64-v8a`; debug `arm64-v8a` and `x86_64`. The `smoke` build is `x86_64` and is never published
-- A project's timebase after creation
 
 ## Rust
 
 - No `f32` or `f64` in `salep-core`.
 - Store time as whole project frames. Convert from the absolute frame number, never by adding up durations.
+- Only `setTimebase` changes a project's timebase. It converts edges and origins, never `length` or `sourceIn` (`ARCHITECTURE.md` section 2.6).
 - Use only the frame and audio rules in `ARCHITECTURE.md` section 2. The 3/7 sampling point is deliberate; do not "simplify" it to the start or middle of a frame.
 - No `unwrap`, `expect` or `panic!` outside tests. Return typed errors.
 - `unsafe` only in `salep-jni`.

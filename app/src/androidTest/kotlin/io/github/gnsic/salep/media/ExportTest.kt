@@ -136,6 +136,32 @@ class ExportTest {
         }
     }
 
+    /** From 29.97 fps, so that no cut stays where it was. */
+    @Test
+    fun everyFrameIsExactAfterTheFrameRateChanges() {
+        val videos = listOf("cfr", "bframes", "vfr").map(Fixtures::uri).toTypedArray()
+        project(Timebase.FPS_29_97, Canvas(320, 180), *videos).use { project ->
+            fun cut(at: Long) = project.apply(Command.split(project.state.clipAt(at)!!.id, at))
+            cut(20)
+            cut(47)
+            project.apply(Command.delete(project.state.clipAt(20)!!.id, closeGap = false))
+            cut(100)
+            for ((timebase, from, to) in listOf(
+                Triple(Timebase.FPS_60, 40, 94),
+                Triple(Timebase.FPS_24, 16, 38),
+                Triple(Timebase.FPS_23_976, 16, 38),
+            )) {
+                project.apply(Command.setTimebase(timebase))
+                val seen = numbers(project)
+                assertEquals("only the old gap is black", (from until to).toList(), seen.indices.filter { seen[it] == GAP })
+                // A slower rate can leave out the last one.
+                assertTrue("the first and the last frame: ${seen.first()}, ${seen.last()}", seen.first() == 0 && seen.last() in 88..89)
+                check("changed to ${timebase.label} fps", project)
+                project.undo()
+            }
+        }
+    }
+
     /**
      * Left alone, Android's muxer makes frames of nearly the same length equal. At 59.94 fps, the
      * picture would then be 116 ms early after ten minutes. Short clips hardly show that.
