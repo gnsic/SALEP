@@ -360,6 +360,8 @@ fn resolve_video_reports_pictures_and_gaps() {
                 height: 1920 * 256
             },
             rotation: Rotation::Quarter,
+            turn: salep_core::turn(salep_core::Angle(0)),
+            is_soft: false,
             output_us: 480_000,
         }
     );

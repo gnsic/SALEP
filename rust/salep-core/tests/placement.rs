@@ -145,6 +145,7 @@ fn offset_and_scale_are_relative_to_the_canvas() {
         offset_x: 500_000,
         offset_y: -250_000,
         scale: 500_000,
+        angle: 0,
     };
     let small = place(
         Canvas {
@@ -184,7 +185,7 @@ proptest! {
     ) {
         let canvas = Canvas { width: cw, height: ch };
         let mode = if fill { FitMode::Fill } else { FitMode::Fit };
-        let p = Placement { mode, offset_x, offset_y, scale };
+        let p = Placement { mode, offset_x, offset_y, scale, angle: 0 };
         let upright = place(canvas, h, w, rotation(0), &p);
         prop_assert_eq!(place(canvas, w, h, rotation(90), &p), upright);
         prop_assert_eq!(place(canvas, w, h, rotation(270), &p), upright);

@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use crate::animation::Animation;
 use crate::error::Error;
 use crate::placement::Placement;
 use crate::text::Text;
@@ -367,6 +368,9 @@ pub struct Clip {
     pub hold: Frame,
     /// Where its picture goes.
     pub placement: Placement,
+    /// How that changes over time. Sound has none.
+    #[serde(default, skip_serializing_if = "Animation::is_empty")]
+    pub animation: Animation,
     /// What it says, only on a text layer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<Text>,
@@ -397,6 +401,7 @@ impl Clip {
         let convert = |frame| narrow(new.frame_from(old, frame));
         let (start, end) = (convert(self.start)?, convert(self.end())?);
         let origin = convert(self.start - self.source_in)?;
+        self.change_key_rate(old, new, start)?;
         self.start = start;
         self.length = end - start;
         self.source_in = start - origin;
@@ -409,9 +414,18 @@ impl Clip {
     /// The same for an image or a text. It has no time of its own, so only its edges matter.
     pub(crate) fn change_still_rate(&mut self, old: Timebase, new: Timebase) -> Result<(), Error> {
         let end = narrow(new.frame_from(old, self.end()))?;
-        self.start = narrow(new.frame_from(old, self.start))?;
-        self.length = end - self.start;
+        let start = narrow(new.frame_from(old, self.start))?;
+        self.change_key_rate(old, new, start)?;
+        self.start = start;
+        self.length = end - start;
         Ok(())
+    }
+
+    /// Keys belong to a moment on the timeline too. `start` is the new start of the clip.
+    fn change_key_rate(&mut self, old: Timebase, new: Timebase, start: Frame) -> Result<(), Error> {
+        let old_start = self.start;
+        self.animation
+            .change_rate(&|at| Ok(narrow(new.frame_from(old, old_start + at))? - start))
     }
 
     /// Checks the clip against the usable length of its asset.
@@ -427,7 +441,8 @@ impl Clip {
         if self.source_in < 0 || self.source_in > usable + self.hold - self.length {
             return Err(Error::SourceOutOfRange);
         }
-        self.placement.check()
+        self.placement.check()?;
+        self.animation.check()
     }
 }
 
@@ -535,7 +550,8 @@ impl Track {
         let (kind, usable) = *assets
             .get(&clip.asset)
             .ok_or(Error::UnknownAsset(clip.asset))?;
-        if kind == wanted && clip.text.is_none() {
+        let fits = self.kind.is_picture() || clip.animation.is_empty();
+        if kind == wanted && clip.text.is_none() && fits {
             Ok(usable)
         } else {
             Err(Error::WrongLayer(self.id))
@@ -641,11 +657,16 @@ impl Project {
     }
 
     /// Whether v0.1.0 could not read this.
-    pub(crate) fn has_layers(&self) -> bool {
+    pub(crate) fn needs_version_2(&self) -> bool {
         let is_plain = |t: &Arc<Track>| t.kind == TrackKind::Video && t.volume == FULL_VOLUME;
         self.tracks.len() != 1
             || !self.tracks.iter().all(is_plain)
             || !self.assets.iter().all(|a| a.kind.is_video())
+            || self
+                .tracks
+                .iter()
+                .flat_map(|t| &t.clips)
+                .any(|c| c.placement.angle != 0 || !c.animation.is_empty())
     }
 
     /// There is always a layer for video, only that one can be empty, and sound is below all

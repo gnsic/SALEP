@@ -35,6 +35,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -72,6 +73,7 @@ private fun rememberPicker(vararg types: String, onPick: (Uri) -> Unit): () -> U
 @Composable
 fun EditorScreen(model: AppModel, project: ProjectState, isSaved: Boolean, presets: List<CanvasPreset>) {
     var window by rememberSaveable { mutableStateOf(Window.NONE) }
+    var isTransforming by rememberSaveable { mutableStateOf(false) }
     val pickVideo = rememberPicker("video/*") { model.import(it, TrackKind.VIDEO, onLayer = false) }
     val pickLayer = mapOf(
         TrackKind.VIDEO to rememberPicker("video/*") { model.import(it, TrackKind.VIDEO, onLayer = true) },
@@ -87,6 +89,9 @@ fun EditorScreen(model: AppModel, project: ProjectState, isSaved: Boolean, prese
 
     val track = project.trackOf(model.selected)
     val clip = project.clip(model.selected)
+    val hasPicture = track != null && track.kind != TrackKind.AUDIO
+    LaunchedEffect(hasPicture) { if (!hasPicture) isTransforming = false }
+    BackHandler(isTransforming) { isTransforming = false }
 
     // Nobody touches the screen while watching or waiting.
     Column(if (model.isPlaying || model.export is Export.Running) Modifier.fillMaxSize().keepScreenOn() else Modifier.fillMaxSize()) {
@@ -110,12 +115,24 @@ fun EditorScreen(model: AppModel, project: ProjectState, isSaved: Boolean, prese
             FrameControls(model, project)
             Timeline(model, project)
         }
-        // Otherwise the tools of a clip could start in the middle.
-        key(track?.kind) {
-            Tools {
-                if (clip != null && track != null) ClipTools(model, track, clip) { window = it } else ProjectTools(project) {
-                    // Without any videos there is nothing to choose between.
-                    if (it == Window.VIDEO && project.assets.none { asset -> asset.kind == TrackKind.VIDEO }) pickVideo() else window = it
+        if (isTransforming && hasPicture) {
+            TransformPanel(model) { isTransforming = false }
+        } else {
+            // Otherwise the tools of a clip could start in the middle.
+            key(track?.kind) {
+                Tools {
+                    if (clip != null && track != null) {
+                        ClipTools(model, track, clip, { window = it }) {
+                            model.goToSelected()
+                            isTransforming = true
+                        }
+                    } else {
+                        ProjectTools(project) {
+                            // Without any videos there is nothing to choose between.
+                            val hasVideo = project.assets.any { asset -> asset.kind == TrackKind.VIDEO }
+                            if (it == Window.VIDEO && !hasVideo) pickVideo() else window = it
+                        }
+                    }
                 }
             }
         }
@@ -216,7 +233,8 @@ private fun PreviewArea(model: AppModel, canvas: Canvas, modifier: Modifier) {
             PictureOutline(model, canvas, Modifier.matchParentSize())
         }
         // Fingers can also start beside a picture that fills the canvas.
-        Box(Modifier.matchParentSize().pointerInput(model, canvas) { movePicture(model, canvas) { width } })
+        val haptics = LocalHapticFeedback.current
+        Box(Modifier.matchParentSize().pointerInput(model, canvas) { movePicture(model, canvas, haptics) { width } })
         val message = when (model.shown) {
             Shown.MISSING -> R.string.video_missing
             Shown.FAILED -> R.string.video_failed
@@ -272,7 +290,7 @@ private fun ProjectTools(project: ProjectState, open: (Window) -> Unit) {
 }
 
 @Composable
-private fun ClipTools(model: AppModel, track: Track, clip: Clip, open: (Window) -> Unit) {
+private fun ClipTools(model: AppModel, track: Track, clip: Clip, open: (Window) -> Unit, onTransform: () -> Unit) {
     if (track.kind == TrackKind.TEXT) {
         Button(stringResource(R.string.edit_text), { open(Window.TEXT) })
     } else if (track.kind != TrackKind.AUDIO) {
@@ -283,6 +301,7 @@ private fun ClipTools(model: AppModel, track: Track, clip: Clip, open: (Window) 
             }
         }
     }
+    if (track.kind != TrackKind.AUDIO) Button(stringResource(R.string.transform), onTransform)
     Button(stringResource(R.string.delete), { model.deleteSelected(closeGap = false) })
     Button(stringResource(R.string.delete_and_close_gap), { model.deleteSelected(closeGap = true) })
     if (track.kind.hasSound) Button(stringResource(R.string.volume, track.volume), { open(Window.VOLUME) })

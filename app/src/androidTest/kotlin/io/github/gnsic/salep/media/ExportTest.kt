@@ -12,14 +12,19 @@ import android.net.Uri
 import android.util.Log
 import io.github.gnsic.salep.core.Align
 import io.github.gnsic.salep.core.Canvas
+import io.github.gnsic.salep.core.Clip
 import io.github.gnsic.salep.core.Command
+import io.github.gnsic.salep.core.Curve
 import io.github.gnsic.salep.core.Font
 import io.github.gnsic.salep.core.FrameIndex
+import io.github.gnsic.salep.core.Gesture
 import io.github.gnsic.salep.core.Placement
 import io.github.gnsic.salep.core.ProjectStore
+import io.github.gnsic.salep.core.Property
 import io.github.gnsic.salep.core.SavedProject
 import io.github.gnsic.salep.core.Text
 import io.github.gnsic.salep.core.Timebase
+import io.github.gnsic.salep.core.TrackKind
 import io.github.gnsic.salep.media.VideoFile.Companion.mime
 import io.github.gnsic.salep.media.VideoFile.Companion.tracks
 import java.io.File
@@ -468,6 +473,44 @@ class ExportTest {
                 Log.i(TAG, "layers: the file differs by up to ${apart.max()} of 255")
                 assertEquals("the small video", before.subList(7, 90).map { it.first }, after.subList(7, 90).map { it.first })
                 assertEquals("frames that look different", emptyList<Int>(), apart.indices.filter { apart[it] > 60 })
+            }
+        }
+    }
+
+    /** The image moves by a whole block in every frame, so a file that is one frame late looks different. */
+    @Test
+    fun movingLayersAreExactInTheFile() {
+        layered(Fixtures.file("song.m4a")).use { project ->
+            val canvas = project.state.canvas
+            fun move(clip: Clip, from: Long, to: Long, gesture: Gesture, curve: Curve) {
+                for (property in Property.entries) project.apply(Command.addKey(clip.id, from, property))
+                project.apply(Command.drop(project.movePicture(clip, to, gesture, threshold = 0)))
+                // What is the same at the end has only one key, and so nowhere to go.
+                val changing = Property.entries.filter { project.keyInfo(clip.id, it, from).curve != null }
+                for (property in changing) project.apply(Command.setCurve(clip.id, from, property, curve))
+            }
+            val clips = project.state.tracks.associate { it.kind to it.clips.first() }
+            val (image, text) = clips.getValue(TrackKind.IMAGE) to clips.getValue(TrackKind.TEXT)
+            move(project.state.clips.single(), 10, 80, Gesture(5_000, -9_000, 600_000, 180_000), Curve.Bezier(420, 0, 580, 1_000))
+            move(image, 20, 34, Gesture(14 * 40 * 256, 0, turn = 90_000), Curve.Linear)
+            move(text, 30, 60, Gesture(0, -20_000, 2_000_000, -30_000), Curve.Bezier(340, 1_560, 640, 1_000))
+
+            fun look(of: SavedProject, frame: Long): List<List<Int>> {
+                assertEquals("frame $frame", Shown.PICTURE, renderer.draw(of, of.state, frame))
+                return Picture.read(renderer, canvas).blocks()
+            }
+
+            fun apart(a: List<List<Int>>, b: List<List<Int>>) = a.zip(b).maxOf { (one, other) -> (0..2).maxOf { abs(one[it] - other[it]) } }
+
+            val frames = 0 until project.state.length
+            val before = frames.map { look(project, it) }
+            for (frame in 20..33) assertTrue("frame $frame is like the next one", apart(before[frame], before[frame + 1]) > 60)
+            assertTrue("all sound is there", export(project))
+            exported(project).use { again ->
+                assertEquals(project.state.length, again.state.length)
+                val apart = frames.map { apart(before[it.toInt()], look(again, it)) }
+                Log.i(TAG, "moving layers: the file differs by up to ${apart.max()} of 255")
+                assertEquals("frames that look different", emptyList<Int>(), apart.indices.filter { apart[it] > 40 })
             }
         }
     }

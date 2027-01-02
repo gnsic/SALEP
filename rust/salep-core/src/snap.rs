@@ -2,7 +2,7 @@
 //! Section 4.3: where a drag lands, and where a new clip goes.
 
 use crate::error::Error;
-use crate::model::{Asset, ClipId, Project, Track};
+use crate::model::{Asset, Clip, ClipId, Project, Track};
 use crate::time::{Frame, MAX_FRAME, Timebase, check_frame};
 
 /// The part of a clip that a finger holds.
@@ -40,6 +40,25 @@ pub(crate) fn snap(
         project, &anywhere, frame, length, playhead, threshold, exclude,
     )
     .map(|snapped| snapped.unwrap_or(frame.max(0)))
+}
+
+/// Where the keys at `from` land when a finger drags them to `to`. They stay between their
+/// neighbours, and snap to the playhead.
+pub(crate) fn drag_key(
+    clip: &Clip,
+    from: Frame,
+    to: Frame,
+    playhead: Option<Frame>,
+    threshold: Frame,
+) -> Result<Frame, Error> {
+    if !(-MAX_FRAME..=MAX_FRAME).contains(&to) {
+        return Err(Error::FrameOutOfRange);
+    }
+    check_frame(threshold)?;
+    check_frame(playhead.unwrap_or(0))?;
+    let (first, last) = clip.room_for_keys(from)?;
+    let near = |p: &Frame| (first..=last).contains(p) && (p - to).abs() <= threshold;
+    Ok(playhead.filter(near).unwrap_or(to.clamp(first, last)))
 }
 
 /// The nearest target that lies in one of `places`, or `None` if none is near enough.

@@ -6,7 +6,10 @@ mod common;
 
 use std::collections::BTreeSet;
 
-use common::{NTSC_30, import, insert, json, media, new_session, only_track, timestamps};
+use common::{
+    KeyStep, NTSC_30, check_keys, import, insert, json, key_step, media, new_session, only_track,
+    timestamps,
+};
 use proptest::prelude::*;
 use salep_core::{ClipId, Command, Error, FitMode, Placement, Session, TrackId, VideoFrame};
 
@@ -200,6 +203,7 @@ fn commands_have_a_fixed_json_form() {
                     offset_x: 1,
                     offset_y: 2,
                     scale: 3,
+                    angle: 0,
                 },
             },
         ),
@@ -492,6 +496,11 @@ fn error_codes_are_stable_and_different() {
         (Error::InvalidCanvas, "invalidCanvas"),
         (Error::InvalidPlacement, "invalidPlacement"),
         (Error::InvalidRotation, "invalidRotation"),
+        (Error::InvalidCurve, "invalidCurve"),
+        (Error::InvalidKeys, "invalidKeys"),
+        (Error::UnknownKey, "unknownKey"),
+        (Error::KeyOverlap, "keyOverlap"),
+        (Error::KeyOutsideClip, "keyOutsideClip"),
         (Error::InvalidAsset(""), "invalidAsset"),
         (Error::InvalidTimestamps(""), "invalidTimestamps"),
         (Error::InvalidText, "invalidText"),
@@ -592,6 +601,10 @@ enum Step {
         fill: bool,
         scale: u32,
     },
+    Key {
+        pick: usize,
+        step: KeyStep,
+    },
     Undo,
     Redo,
 }
@@ -609,6 +622,7 @@ fn step() -> impl Strategy<Value = Step> {
         2 => (pick.clone(), -1i64..20).prop_map(|(pick, by)| Step::Split { pick, by }),
         1 => (pick.clone(), any::<bool>()).prop_map(|(pick, ripple)| Step::Delete { pick, ripple }),
         1 => (4u32..1_000, 4u32..1_000, 0u32..8).prop_map(|(w, h, odd)| Step::Canvas { width: w * 2 + odd / 7, height: h * 2 }),
+        4 => (pick.clone(), key_step()).prop_map(|(pick, step)| Step::Key { pick, step }),
         1 => (pick, any::<bool>(), 0u32..3_000_000)
             .prop_map(|(pick, fill, scale)| Step::Place { pick, fill, scale }),
         2 => Just(Step::Undo),
@@ -707,6 +721,7 @@ fn run(s: &mut Session, step: &Step) -> Result<(), Error> {
         } => Command::DeleteClip { clip: clip(pick).0 },
         Step::Delete { pick, ripple: true } => Command::RippleDelete { clip: clip(pick).0 },
         Step::Canvas { width, height } => Command::SetCanvas { width, height },
+        Step::Key { pick, ref step } => step.command(clip(pick).0, clip(pick).1),
         Step::Place { pick, fill, scale } => Command::SetPlacement {
             clip: clip(pick).0,
             placement: Placement {
@@ -735,6 +750,7 @@ fn check_rules(s: &Session) {
         let mut end = 0;
         for c in &track.clips {
             assert!(ids.insert(c.id.0));
+            check_keys(c);
             assert!(c.start >= end && c.length >= 1 && c.source_in >= 0);
             end = c.start + c.length;
             let asset = p.assets.iter().find(|a| a.id == c.asset).unwrap();

@@ -37,6 +37,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
@@ -104,6 +105,10 @@ private val MostHeight = ClipHeight * 3 + RowGap * 2
 private val Margin = 8.dp
 private val HandleWidth = 16.dp
 
+/** From one corner of a key to the opposite one. In other clips than the selected one it is smaller. */
+private val KeySize = 16.dp
+private val SmallKeySize = 10.dp
+
 /** How near a cut something has to be to jump to it. */
 private val SnapDistance = 8.dp
 
@@ -121,8 +126,9 @@ private val EdgeSpeed = 800.dp
  * The clips of the project, with a row for each layer. The playhead stays in the middle.
  *
  * Dragging scrolls, two fingers zoom, and a tap selects a clip. A selected clip has a handle at each
- * end that trims it. Holding a clip picks it up to move it. With more than three rows, dragging up and
- * down shows the others.
+ * end that trims it. Holding a clip picks it up to move it. Diamonds are the keys of a clip. In the
+ * selected one, a tap goes to a key, and holding picks it up. With more than three rows, dragging up
+ * and down shows the others.
  */
 @Composable
 fun Timeline(model: AppModel, project: ProjectState) {
@@ -213,6 +219,10 @@ private fun thumbnailsIn(model: AppModel, view: TimelineView, project: ProjectSt
 /** A clip that is being dragged is already drawn where it will be. */
 private fun shown(model: AppModel, clip: Clip): Clip = model.drag?.landing?.clip?.takeIf { it.id == clip.id } ?: clip
 
+/** So are keys that are being dragged. */
+private fun shownKey(model: AppModel, clip: Clip, key: Long): Long =
+    model.keyDrag?.takeIf { it.clip == clip.id && it.from == key }?.to ?: key
+
 @Composable
 private fun TimelinePicture(
     model: AppModel,
@@ -246,11 +256,12 @@ private fun TimelinePicture(
                         model.thumbnail(thumbnail, height)?.let { drawThumbnail(view, thumbnail, it, top) }
                     }
                 }
+                for (clip in clips) drawKeys(model, view, clip, top, row.height)
                 clips.firstOrNull { it.id == model.selected }?.let { drawSelection(view, it, top, row.height) }
             }
         }
         drawPlayhead(view.xOf(model.frame))
-        model.drag?.let { drawTimecode(text, model.timecodeAt(it.landing.to), view.xOf(it.landing.to)) }
+        (model.drag?.landing?.to ?: model.keyDrag?.to)?.let { drawTimecode(text, model.timecodeAt(it), view.xOf(it)) }
     }
 }
 
@@ -320,6 +331,30 @@ private fun DrawScope.drawThumbnail(view: TimelineView, thumbnail: Thumbnail, pi
             dstOffset = IntOffset(left.roundToInt(), top.roundToInt()),
             dstSize = IntSize((source.width * scale).roundToInt(), (source.height * scale).roundToInt()),
         )
+    }
+}
+
+/** A diamond at every frame with keys, dark around it so that it is visible on any picture. */
+private fun DrawScope.drawKeys(model: AppModel, view: TimelineView, clip: Clip, top: Float, height: Float) {
+    if (clip.keys.isEmpty()) return
+    val far = (if (clip.id == model.selected) KeySize else SmallKeySize).toPx() / 2
+    val y = top + height / 2
+    for (key in clip.keys) {
+        val frame = shownKey(model, clip, key)
+        // What a drag trims away is not in the clip any more.
+        if (frame !in clip.start until clip.end) continue
+        val x = view.xOf(frame)
+        if (x < -far || x > size.width + far) continue
+        for ((color, side) in listOf(Palette.window to far + 2.dp.toPx(), Palette.text to far)) {
+            val diamond = Path().apply {
+                moveTo(x, y - side)
+                lineTo(x + side, y)
+                lineTo(x, y + side)
+                lineTo(x - side, y)
+                close()
+            }
+            drawPath(diamond, color)
+        }
     }
 }
 
@@ -399,6 +434,20 @@ private fun RowNodes(model: AppModel, view: TimelineView, project: ProjectState,
                 },
             )
             if (isSelected) {
+                for (at in clip.keys) {
+                    // Half a diamond at the side of the screen would be too small to touch.
+                    if (with(density) { keySides(view, clip, at) }.let { (left, right) -> left < 0 || right > view.width }) continue
+                    val label = stringResource(R.string.key_at, model.timecodeAt(at))
+                    Spacer(
+                        Modifier.clipNode { keySides(view, clip, shownKey(model, clip, at)) }.semantics {
+                            contentDescription = label
+                            onClick {
+                                model.seek(at)
+                                true
+                            }
+                        },
+                    )
+                }
                 val (startLabel, endLabel) = stringResource(R.string.clip_start) to stringResource(R.string.clip_end)
                 Spacer(
                     Modifier.clipNode { view.xOf(shown(model, clip).start).let { it - TouchTarget.toPx() to it } }
@@ -411,6 +460,13 @@ private fun RowNodes(model: AppModel, view: TimelineView, project: ProjectState,
             }
         }
     }
+}
+
+/** Where a finger can touch a key. Next to a handle, all of it is on the side of the clip. */
+private fun Density.keySides(view: TimelineView, clip: Clip, key: Long): Pair<Float, Float> {
+    val (first, last) = view.xOf(clip.start) to view.xOf(clip.end) - TouchTarget.toPx()
+    val left = (view.xOf(key) - TouchTarget.toPx() / 2).coerceIn(first, maxOf(first, last))
+    return left to left + TouchTarget.toPx()
 }
 
 /** Puts something over the clips of a row, between two places on the screen. */
@@ -461,10 +517,16 @@ private class TimelineGestures(
         val row = rowAt(down.position.y)
         val grip = handleAt(row, down.position.x)
         val clip = clipAt(row, down.position.x)
+        val key = if (grip == null) keyAt(row, down.position.x) else null
         val intent = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) { intentOf(down) }
         when {
             // Also without waiting, a handle is taken by dragging it.
             grip != null && (intent == Intent.SCROLL || intent == null) -> hold(down, selectedClip(), grip)
+            intent == null && clip != null && key != null -> {
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                holdKey(down, clip, key)
+            }
+            intent == Intent.TAP && key != null -> if (!wasMoving) model.seek(key)
             intent == null && clip != null -> {
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                 hold(down, clip, Grip.CLIP)
@@ -603,6 +665,28 @@ private class TimelineGestures(
         }
     }
 
+    /** Keys stay in their clip, so this does not scroll. */
+    private suspend fun AwaitPointerEventScope.holdKey(down: PointerInputChange, clip: Clip, key: Long) {
+        model.startKeyDrag(clip.id, key)
+        if (model.keyDrag == null) return
+        // Counted from the first touch, so that the way until it was picked up is not lost.
+        val offset = down.position.x - view.xOf(key)
+        var isDone = false
+        try {
+            while (!isDone) {
+                val event = awaitPointerEvent()
+                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                // Android takes a touch away by consuming its end.
+                if (change.isConsumed) break
+                model.dragKeysTo(view.nearestFrame(change.position.x - offset), view.framesIn(SnapDistance.toPx()))
+                isDone = change.changedToUp()
+                event.changes.forEach { it.consume() }
+            }
+        } finally {
+            if (isDone) model.dropKeys() else model.cancelKeyDrag()
+        }
+    }
+
     /** Once per picture on the screen, so that holding still at a side keeps scrolling. */
     suspend fun followFinger() {
         var before = withFrameNanos { it }
@@ -652,6 +736,12 @@ private class TimelineGestures(
             else -> null
         }
     }
+
+    /** The key of the selected clip that is nearest to [x], if a finger there can mean it. */
+    private fun keyAt(row: TimelineRows.Row?, x: Float): Long? = row?.track?.clips
+        ?.firstOrNull { it.id == model.selected }
+        ?.let { clip -> clip.keys.filter { key -> keySides(view, clip, key).let { (left, right) -> x in left..right } } }
+        ?.minByOrNull { abs(view.xOf(it) - x) }
 
     /** The clip at [x], or a narrow one right next to it. */
     private fun clipAt(row: TimelineRows.Row?, x: Float): Clip? = row?.track?.clips.orEmpty()

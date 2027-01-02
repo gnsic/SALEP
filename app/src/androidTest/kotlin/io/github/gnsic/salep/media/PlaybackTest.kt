@@ -15,9 +15,12 @@ import android.util.Log
 import io.github.gnsic.salep.core.Align
 import io.github.gnsic.salep.core.Canvas
 import io.github.gnsic.salep.core.Command
+import io.github.gnsic.salep.core.Curve
 import io.github.gnsic.salep.core.Font
+import io.github.gnsic.salep.core.Gesture
 import io.github.gnsic.salep.core.Grip
 import io.github.gnsic.salep.core.ProjectStore
+import io.github.gnsic.salep.core.Property
 import io.github.gnsic.salep.core.SavedProject
 import io.github.gnsic.salep.core.Text
 import io.github.gnsic.salep.core.Timebase
@@ -346,15 +349,26 @@ class PlaybackTest {
         file.outputStream().use { logo.compress(Bitmap.CompressFormat.PNG, 100, it) }
         project.importToLayer(ImageFile.read(Fixtures.context, Uri.fromFile(file)).toJson(), null, 0)
         project.apply(Command.addText(Text("Words", Font.SANS, 100_000, 0xFFFFFF, Align.CENTER), 0))
-        val state = project.state
         Egl().use {
             FrameRenderer(Fixtures.context).use { pictures ->
-                for (at in 0L..1L) assertEquals(Shown.PICTURE, pictures.draw(project, state, at))
-                Debug.startAllocCounting()
-                for (at in 2L..51L) pictures.draw(project, state, at)
-                val count = Debug.getThreadAllocCount()
-                Debug.stopAllocCounting()
-                assertEquals("objects in 50 frames", 0, count)
+                fun count(what: String) {
+                    val state = project.state
+                    for (at in 0L..1L) assertEquals(Shown.PICTURE, pictures.draw(project, state, at))
+                    Debug.startAllocCounting()
+                    for (at in 2L..51L) pictures.draw(project, state, at)
+                    val count = Debug.getThreadAllocCount()
+                    Debug.stopAllocCounting()
+                    assertEquals("objects in 50 frames, $what", 0, count)
+                }
+                count("still")
+                for (clip in project.state.tracks.flatMap { it.clips }) {
+                    for (property in Property.entries) project.apply(Command.addKey(clip.id, 0, property))
+                    val move = project.movePicture(clip, 60, Gesture(20_000, 9_000, 2_000_000, 90_000), threshold = 0)
+                    project.apply(Command.drop(move))
+                    val smooth = Curve.Bezier(420, 0, 580, 1_000)
+                    for (property in Property.entries) project.apply(Command.setCurve(clip.id, 0, property, smooth))
+                }
+                count("moving, turning and getting larger")
             }
         }
     }

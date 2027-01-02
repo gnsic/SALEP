@@ -8,7 +8,7 @@ package io.github.gnsic.salep.core
  * refuses. JSON is UTF-8. Section 5 of `ARCHITECTURE.md` describes the values.
  */
 object NativeCore {
-    /** Stands for "no playhead" in [snap] and [drag], "no clip" in [snap], and "no track" in [assetAdd]. */
+    /** Stands for "no playhead" in [snap], [drag] and [dragKey], "no clip" in [snap], and "no track" in [assetAdd]. */
     const val NONE = -1L
 
     /** Stands for "the highest layer that is free, or a new one" in [assetAdd]. */
@@ -21,8 +21,11 @@ object NativeCore {
     const val VIDEO_IMAGE = 3
     const val VIDEO_TEXT = 4
 
-    /** How many values [resolveVideo] writes. */
-    const val VIDEO_VALUES = 9
+    /**
+     * How many values [resolveVideo] writes: three that say what to show, the rectangle, the rotation of
+     * the file, sine and cosine of the turn in 1/2^30, 1 if the edges are soft, and the time of the frame.
+     */
+    const val VIDEO_VALUES = 12
 
     /** How many values [resolveAudio] writes for each segment. */
     const val AUDIO_VALUES = 4
@@ -38,8 +41,38 @@ object NativeCore {
     /** How many values [filmstrip] writes for each thumbnail. */
     const val THUMBNAIL_VALUES = 4
 
-    /** How many values [movePicture] writes: offset across, offset down and scale, and then the rectangle. */
-    const val PICTURE_VALUES = 7
+    /**
+     * How many values [movePicture] and [adjustPicture] write: both offsets, scale and angle, the rectangle,
+     * sine and cosine, 1 for soft edges, the two guides or [NONE], and then position, percent, degrees and size in hundredths.
+     */
+    const val PICTURE_VALUES = 19
+
+    /** What [adjustPicture] changes. */
+    const val PART_X = 0
+    const val PART_Y = 1
+    const val PART_SCALE = 2
+    const val PART_ANGLE = 3
+
+    /** How [adjustPicture] changes it: by a number, or to a number. */
+    const val ADJUST_BY = 0
+    const val ADJUST_TO = 1
+
+    /** What [keyInfo] is about. */
+    const val PROPERTY_POSITION = 0
+    const val PROPERTY_SCALE = 1
+    const val PROPERTY_ANGLE = 2
+
+    /**
+     * How many values [keyInfo] writes: 1 if there are keys at all, 1 if one is at the frame, the frames of
+     * the keys before and after it or [NONE], and then a `CURVE_` value and the four numbers of a curve.
+     */
+    const val KEY_VALUES = 9
+
+    /** How a value changes at a frame. With [CURVE_NONE], it isn't on its way to another key. */
+    const val CURVE_NONE = 0
+    const val CURVE_LINEAR = 1
+    const val CURVE_HOLD = 2
+    const val CURVE_BEZIER = 3
 
     init {
         System.loadLibrary("salep_jni")
@@ -127,19 +160,46 @@ object NativeCore {
     external fun lowestVisible(project: Long, frame: Long): Long
 
     /**
-     * Fills [out] with where the picture of a clip goes when fingers move it by [dx] and [dy] and make
-     * it [zoom] millionths as large. It snaps to the middle and the edges of the canvas if they are
-     * within [threshold]. All distances are in 1/256 canvas pixels.
+     * Fills [out] with where the picture of a clip goes when fingers move it by [dx] and [dy] from where
+     * it is at [frame], make it [zoom] millionths as large, and turn it by [turn] thousandths of a degree.
+     *
+     * It snaps to the middle and the edges of the canvas if they are within [threshold]. All distances
+     * are in 1/256 canvas pixels. If [threshold] is more than 0, turning snaps to every 45 degrees.
      */
     external fun movePicture(
         project: Long,
         clip: Long,
+        frame: Long,
         dx: Long,
         dy: Long,
         zoom: Long,
+        turn: Long,
         threshold: Long,
         out: LongArray,
     )
+
+    /**
+     * Fills [out] with where the picture of a clip goes when one number of its placement at [frame]
+     * changes. [value] is in hundredths of a pixel, a percent or a degree.
+     */
+    external fun adjustPicture(
+        project: Long,
+        clip: Long,
+        frame: Long,
+        part: Int,
+        how: Int,
+        value: Long,
+        out: LongArray,
+    )
+
+    /** Fills [out] with what there is to show about the keys of a property at [frame]. */
+    external fun keyInfo(project: Long, clip: Long, property: Int, frame: Long, out: LongArray)
+
+    /**
+     * The frame where the keys at [from] would be if the finger that drags them let go at [to]. The
+     * command `moveKeys` never fails with it.
+     */
+    external fun dragKey(project: Long, clip: Long, from: Long, to: Long, playhead: Long, threshold: Long): Long
 
     /** Returns the number of segments. If [out] is too small for them, it is not changed. */
     external fun resolveAudio(project: Long, track: Long, startFrame: Long, endFrame: Long, out: LongArray): Int

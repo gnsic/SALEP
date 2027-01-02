@@ -114,7 +114,7 @@ class ProjectStore(private val root: File) {
  *
  * Edits need one thread at a time. What only asks Rust something can be used from any thread:
  * [index], [resolveVideo], [resolveAudio], [lowestVisible], [sampleAt], [frameAtSample], [timecode],
- * [snap], [drag], [movePicture], [filmstrip] and [rulerStep].
+ * [snap], [drag], [movePicture], [adjustPicture], [keyInfo], [dragKey], [filmstrip] and [rulerStep].
  */
 class SavedProject internal constructor(
     val number: Int,
@@ -196,8 +196,16 @@ class SavedProject internal constructor(
     fun drag(clip: Clip, grip: Grip, frame: Long, playhead: Long, threshold: Long): Landing =
         project.drag(clip, grip, frame, playhead, threshold)
 
-    fun movePicture(clip: Clip, dx: Long, dy: Long, zoom: Long, threshold: Long): PictureMove =
-        project.movePicture(clip, dx, dy, zoom, threshold)
+    fun movePicture(clip: Clip, frame: Long, gesture: Gesture, threshold: Long): PictureMove =
+        project.movePicture(clip, frame, gesture, threshold)
+
+    fun adjustPicture(clip: Clip, frame: Long, part: Part, value: Long, isStep: Boolean): PictureMove =
+        project.adjustPicture(clip, frame, part, value, isStep)
+
+    fun keyInfo(clip: Long, property: Property, frame: Long): KeyInfo = project.keyInfo(clip, property, frame)
+
+    fun dragKey(clip: Long, from: Long, to: Long, playhead: Long, threshold: Long): Long =
+        project.dragKey(clip, from, to, playhead, threshold)
 
     fun filmstrip(clip: Clip, from: Long, to: Long, atLeast: Long): List<Thumbnail> =
         project.filmstrip(clip, from, to, atLeast)

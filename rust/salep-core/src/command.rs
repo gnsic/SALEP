@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use crate::animation::{Animation, Property, Values};
 use crate::error::Error;
+use crate::keys::Curve;
 use crate::model::{
     AssetId, Canvas, Clip, ClipId, Project, Track, TrackId, TrackKind, still_length,
 };
@@ -49,8 +51,46 @@ pub enum Command {
     SetCanvas { width: u32, height: u32 },
     /// Changes the frame rate. Every cut moves to the nearest frame of the new one.
     SetTimebase { num: u32, den: u32 },
-    /// Changes where a clip's picture goes.
+    /// Changes where a clip's picture goes. Values with keys stay as they are.
     SetPlacement { clip: ClipId, placement: Placement },
+    /// Changes some values at a frame. Those with keys get one there, the others change in the
+    /// whole clip.
+    SetValues {
+        clip: ClipId,
+        frame: Frame,
+        values: Values,
+    },
+    /// Makes a key of what is seen at a frame.
+    AddKey {
+        clip: ClipId,
+        frame: Frame,
+        property: Property,
+    },
+    /// Removes a key. The last one leaves its value.
+    DeleteKey {
+        clip: ClipId,
+        frame: Frame,
+        property: Property,
+    },
+    /// Removes all keys of a value, which stays as it is at a frame.
+    ClearKeys {
+        clip: ClipId,
+        frame: Frame,
+        property: Property,
+    },
+    /// Moves all keys of a clip that are at one frame. Their order stays the same.
+    MoveKeys {
+        clip: ClipId,
+        from: Frame,
+        to: Frame,
+    },
+    /// Changes how a value gets from the key at or before a frame to the next one.
+    SetCurve {
+        clip: ClipId,
+        frame: Frame,
+        property: Property,
+        curve: Curve,
+    },
     /// Places all of an asset on the highest layer that is free there, or on a new one. An
     /// image takes 5 seconds. A video never goes on the lowest layer for video.
     AddToLayer { asset: AssetId, start: Frame },
@@ -95,6 +135,7 @@ impl Command {
                     source_in,
                     hold: 0,
                     placement: Placement::default(),
+                    animation: Animation::default(),
                     text: None,
                 };
                 insert_checked(track, clip)
@@ -111,6 +152,7 @@ impl Command {
                     c.start = to;
                     c.source_in += if is_timed { by } else { 0 };
                     c.length -= by;
+                    c.animation.shift(by);
                 })
             }
             Self::TrimEnd { clip, to } => {
@@ -128,13 +170,14 @@ impl Command {
                     return Err(Error::SplitOutsideClip);
                 }
                 let by = at - first.start;
-                let second = Clip {
+                let mut second = Clip {
                     id: ClipId(*next_id),
                     start: at,
                     length: first.length - by,
                     source_in: first.source_in + if is_timed { by } else { 0 },
                     ..first.clone()
                 };
+                second.animation.shift(by);
                 *next_id += 1;
                 first.length = by;
                 track.insert(second)
@@ -161,13 +204,39 @@ impl Command {
                 Ok(())
             }
             Self::SetTimebase { num, den } => set_timebase(project, Timebase::new(num, den)?),
-            Self::SetPlacement { clip, placement } => {
-                let track = project.clip(clip)?.0;
-                if !track.kind.is_picture() {
-                    return Err(Error::WrongLayer(track.id));
-                }
-                edit(project, clip, |c| c.placement = placement)
+            Self::SetPlacement { clip, placement } => edit_picture(project, clip, |c| {
+                c.placement = placement;
+                Ok(())
+            }),
+            Self::SetValues {
+                clip,
+                frame,
+                values,
+            } => edit_picture(project, clip, |c| c.set_values(frame, values)),
+            Self::AddKey {
+                clip,
+                frame,
+                property,
+            } => edit_picture(project, clip, |c| c.add_key(frame, property)),
+            Self::DeleteKey {
+                clip,
+                frame,
+                property,
+            } => edit_picture(project, clip, |c| c.delete_key(frame, property)),
+            Self::ClearKeys {
+                clip,
+                frame,
+                property,
+            } => edit_picture(project, clip, |c| c.clear_keys(frame, property)),
+            Self::MoveKeys { clip, from, to } => {
+                edit_picture(project, clip, |c| c.move_keys(from, to))
             }
+            Self::SetCurve {
+                clip,
+                frame,
+                property,
+                curve,
+            } => edit_picture(project, clip, |c| c.set_curve(frame, property, curve)),
             Self::AddToLayer { asset, start } => {
                 let asset = project.asset(asset)?;
                 let (id, kind) = (asset.id, asset.kind.track_kind());
@@ -244,6 +313,7 @@ fn add_to_layer(
         source_in: 0,
         hold: 0,
         placement: Placement::default(),
+        animation: Animation::default(),
         text,
     };
     insert_checked(track_mut(project, track)?, clip)
@@ -306,6 +376,24 @@ fn find(project: &mut Project, id: ClipId) -> Result<(&mut Track, usize), Error>
         }
     }
     Err(Error::UnknownClip(id))
+}
+
+/// Changes how a clip looks, but not where it is on the timeline.
+fn edit_picture(
+    project: &mut Project,
+    id: ClipId,
+    change: impl FnOnce(&mut Clip) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let (track, position) = find(project, id)?;
+    if !track.kind.is_picture() {
+        return Err(Error::WrongLayer(track.id));
+    }
+    change(
+        track
+            .clips
+            .get_mut(position)
+            .ok_or(Error::UnknownClip(id))?,
+    )
 }
 
 /// Changes one clip and puts it back in order.

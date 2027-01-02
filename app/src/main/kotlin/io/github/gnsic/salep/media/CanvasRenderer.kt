@@ -4,6 +4,7 @@ package io.github.gnsic.salep.media
 import android.opengl.GLES11Ext
 import android.opengl.GLES30
 import io.github.gnsic.salep.core.Canvas
+import io.github.gnsic.salep.core.PictureMove
 import java.io.Closeable
 
 /**
@@ -29,8 +30,79 @@ class CanvasRenderer : Closeable {
         }
     }
 
+    /**
+     * Draws one texture that is turned around a point, or lies between two pixels. Its outermost pixel
+     * fades into what is there, and nothing else is different.
+     */
+    private class SoftProgram(declaration: String) {
+        val id = link(SOFT_VERTEX, declaration + SOFT_FRAGMENT)
+        private val canvasSize = GLES30.glGetUniformLocation(id, "canvas")
+        private val pivot = GLES30.glGetUniformLocation(id, "pivot")
+        private val box = GLES30.glGetUniformLocation(id, "box")
+        private val spin = GLES30.glGetUniformLocation(id, "spin")
+        private val turn = GLES30.glGetUniformLocation(id, "turn")
+        private val crop = GLES30.glGetUniformLocation(id, "crop")
+
+        fun draw(canvas: Canvas, at: Spot, turnBy: FloatArray, cropBy: FloatArray) {
+            GLES30.glUseProgram(id)
+            GLES30.glUniform2f(canvasSize, canvas.width.toFloat(), canvas.height.toFloat())
+            GLES30.glUniform2f(pivot, at.pivotX, at.pivotY)
+            GLES30.glUniform4f(box, at.left, at.top, at.width, at.height)
+            GLES30.glUniform2f(spin, at.cos, at.sin)
+            GLES30.glUniformMatrix3fv(turn, 1, false, turnBy, 0)
+            GLES30.glUniformMatrix4fv(crop, 1, false, cropBy, 0)
+            GLES30.glEnable(GLES30.GL_BLEND)
+            // The shader has multiplied the colours by what the edge covers.
+            GLES30.glBlendFunc(GLES30.GL_ONE, GLES30.GL_ONE_MINUS_SRC_ALPHA)
+            GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
+            GLES30.glDisable(GLES30.GL_BLEND)
+        }
+    }
+
+    /**
+     * Where a soft picture goes, in canvas pixels. [left] and [top] count from the pivot, before the
+     * clockwise turn around it. It is used again and again, so that drawing makes no object.
+     */
+    class Spot {
+        var pivotX = 0f
+            private set
+        var pivotY = 0f
+            private set
+        var left = 0f
+            private set
+        var top = 0f
+            private set
+        var width = 0f
+            private set
+        var height = 0f
+            private set
+        var sin = 0f
+            private set
+        var cos = 1f
+            private set
+
+        /** The turn around the middle of a rectangle in 1/256 pixels. [sin] and [cos] are in 1/2^30. */
+        fun around(x: Long, y: Long, width: Long, height: Long, sin: Long, cos: Long) {
+            pivotX = (x + width / 2.0).toFloat() / UNITS
+            pivotY = (y + height / 2.0).toFloat() / UNITS
+            this.sin = sin.toFloat() / PictureMove.TURN_ONE
+            this.cos = cos.toFloat() / PictureMove.TURN_ONE
+            box(-width / 2.0, -height / 2.0, width.toDouble(), height.toDouble())
+        }
+
+        /** Another rectangle than that one, in 1/256 pixels from the pivot. */
+        fun box(left: Double, top: Double, width: Double, height: Double) {
+            this.left = left.toFloat() / UNITS
+            this.top = top.toFloat() / UNITS
+            this.width = width.toFloat() / UNITS
+            this.height = height.toFloat() / UNITS
+        }
+    }
+
     private val video = Program(VIDEO_FRAGMENT)
     private val plain = lazy { Program(PLAIN_FRAGMENT) }
+    private val softVideo = lazy { SoftProgram(EXTERNAL_PICTURE) }
+    private val softPlain = lazy { SoftProgram(FLAT_PICTURE) }
     private val names = IntArray(1)
     private var texture = 0
     private var canvas = Canvas(0, 0)
@@ -82,6 +154,25 @@ class CanvasRenderer : Closeable {
         check()
     }
 
+    /**
+     * Draws the external texture [picture] with soft edges. This is the only time that video is blended.
+     * [rotation] and [matrix] are as for [draw].
+     */
+    fun drawSoft(picture: Int, matrix: FloatArray, rotation: Int, at: Spot) {
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+        GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, picture)
+        softVideo.value.draw(canvas, at, turnFor(rotation), matrix)
+        check()
+    }
+
+    /** Draws the texture [picture] as [drawStill] does, but with soft edges. */
+    fun drawStillSoft(picture: Int, at: Spot) {
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, picture)
+        softPlain.value.draw(canvas, at, TURN_0, TOP_FIRST)
+        check()
+    }
+
     /** Copies the finished picture to the current window. */
     fun copyToWindow(width: Int, height: Int) {
         GLES30.glBindFramebuffer(GLES30.GL_READ_FRAMEBUFFER, framebuffer)
@@ -113,6 +204,7 @@ class CanvasRenderer : Closeable {
         GLES30.glDeleteTextures(1, names, 0)
         GLES30.glDeleteProgram(video.id)
         if (plain.isInitialized()) GLES30.glDeleteProgram(plain.value.id)
+        for (soft in listOf(softVideo, softPlain)) if (soft.isInitialized()) GLES30.glDeleteProgram(soft.value.id)
     }
 
     private fun resize(canvas: Canvas) {
@@ -173,6 +265,55 @@ class CanvasRenderer : Closeable {
             in vec2 at;
             out vec4 color;
             void main() { color = texture(picture, at); }"""
+
+        /** One pixel larger than the picture on every side, because its edge ends half a pixel outside. */
+        const val SOFT_VERTEX = """#version 300 es
+            uniform highp vec2 canvas;
+            uniform highp vec2 pivot;
+            uniform highp vec4 box;
+            uniform highp vec2 spin;
+            void main() {
+                vec2 corner = vec2(gl_VertexID & 1, gl_VertexID >> 1);
+                vec2 spot = box.xy - 1.0 + corner * (box.zw + 2.0);
+                vec2 place = pivot + vec2(spot.x * spin.x - spot.y * spin.y, spot.x * spin.y + spot.y * spin.x);
+                gl_Position = vec4(place.x / canvas.x * 2.0 - 1.0, 1.0 - place.y / canvas.y * 2.0, 0.0, 1.0);
+            }"""
+
+        const val EXTERNAL_PICTURE = """#version 300 es
+            #extension GL_OES_EGL_image_external_essl3 : require
+            precision highp float;
+            uniform samplerExternalOES picture;
+            vec4 colorAt(vec2 at) { return vec4(texture(picture, at).rgb, 1.0); }"""
+
+        const val FLAT_PICTURE = """#version 300 es
+            precision highp float;
+            uniform sampler2D picture;
+            vec4 colorAt(vec2 at) { return texture(picture, at); }"""
+
+        /**
+         * Turns the middle of the pixel back to find out where it is in the picture, and how much of the
+         * pixel the picture covers.
+         *
+         * `corner` stays inside the picture, before the turn and the crop. So the edge never shows what
+         * is next to the picture in the decoder's memory.
+         */
+        const val SOFT_FRAGMENT = """
+            uniform highp vec2 canvas;
+            uniform highp vec2 pivot;
+            uniform highp vec4 box;
+            uniform highp vec2 spin;
+            uniform mat3 turn;
+            uniform mat4 crop;
+            out vec4 color;
+            void main() {
+                vec2 place = vec2(gl_FragCoord.x, canvas.y - gl_FragCoord.y) - pivot;
+                vec2 spot = vec2(place.x * spin.x + place.y * spin.y, place.y * spin.x - place.x * spin.y) - box.xy;
+                vec2 covered = clamp(min(spot + 0.5, box.zw) - max(spot - 0.5, 0.0), 0.0, 1.0);
+                vec2 corner = clamp(spot / box.zw, 0.0, 1.0);
+                vec2 stored = (turn * vec3(corner, 1.0)).xy;
+                vec2 at = (crop * vec4(stored.x, 1.0 - stored.y, 0.0, 1.0)).xy;
+                color = colorAt(at) * (covered.x * covered.y);
+            }"""
 
         /** No crop. */
         val WHOLE = floatArrayOf(1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f)

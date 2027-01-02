@@ -33,6 +33,7 @@ class FrameRenderer(context: Context, mostDecoders: Int = Int.MAX_VALUE) : Close
     private val values = LongArray(NativeCore.VIDEO_VALUES)
     private val decoders = DecoderHolder(context, mostDecoders)
     private val stills = Stills(context)
+    private val spot = CanvasRenderer.Spot()
 
     /** Holds the finished picture. */
     val canvas = CanvasRenderer()
@@ -64,7 +65,7 @@ class FrameRenderer(context: Context, mostDecoders: Int = Int.MAX_VALUE) : Close
         for (at in first until state.tracks.size) {
             val track = state.tracks[at]
             val status = project.resolveVideo(track.id, frame, values)
-            if (move != null && track.clipAt(frame)?.id == move.clip) use(move)
+            if (move != null && track.clipAt(frame)?.id == move.clip) move.putInto(values)
             if (status == NativeCore.VIDEO_PICTURE) videos++
             val layer = drawLayer(project, state, track, status)
             if (layer > shown) shown = layer
@@ -79,12 +80,6 @@ class FrameRenderer(context: Context, mostDecoders: Int = Int.MAX_VALUE) : Close
         return 0
     }
 
-    private fun use(move: PictureMove) {
-        // The letters get larger with their lines.
-        if (values[5] > 0) values[1] = values[1] * move.rect[2] / values[5]
-        move.rect.copyInto(values, 3)
-    }
-
     private fun drawLayer(project: SavedProject, state: ProjectState, track: Track, status: Int): Shown {
         try {
             when (status) {
@@ -92,11 +87,19 @@ class FrameRenderer(context: Context, mostDecoders: Int = Int.MAX_VALUE) : Close
                 NativeCore.VIDEO_PICTURE -> if (!drawVideo(project, state, track.id)) return Shown.GAP
                 NativeCore.VIDEO_IMAGE -> {
                     val asset = state.asset(values[0]) ?: return Shown.GAP
-                    stills.drawImage(canvas, asset, values[3], values[4], values[5], values[6])
+                    if (isSoft()) {
+                        stills.drawSoftImage(canvas, asset, spot)
+                    } else {
+                        stills.drawImage(canvas, asset, values[3], values[4], values[5], values[6])
+                    }
                 }
                 NativeCore.VIDEO_TEXT -> {
                     val text = clip(track, values[0])?.text ?: return Shown.GAP
-                    stills.drawText(canvas, text, values[1], values[3], values[4], values[5], values[6])
+                    if (isSoft()) {
+                        stills.drawSoftText(canvas, text, size = values[1], largest = values[2], on = state.canvas, spot)
+                    } else {
+                        stills.drawText(canvas, text, values[1], values[3], values[4], values[5], values[6])
+                    }
                 }
                 else -> return Shown.MISSING
             }
@@ -122,10 +125,22 @@ class FrameRenderer(context: Context, mostDecoders: Int = Int.MAX_VALUE) : Close
             decoder = decoders.decoderFor(project, asset, layer)
             decoder.decode(timeUs = values[2])
         }
-        canvas.draw(
-            decoder.texture, decoder.matrix,
-            x = values[3], y = values[4], width = values[5], height = values[6], rotation = values[7].toInt(),
-        )
+        val rotation = values[7].toInt()
+        if (isSoft()) {
+            canvas.drawSoft(decoder.texture, decoder.matrix, rotation, spot)
+        } else {
+            canvas.draw(
+                decoder.texture, decoder.matrix,
+                x = values[3], y = values[4], width = values[5], height = values[6], rotation = rotation,
+            )
+        }
+        return true
+    }
+
+    /** Whether the picture is turned or moves. Then [spot] is where it goes. */
+    private fun isSoft(): Boolean {
+        if (values[10] == 0L) return false
+        spot.around(values[3], values[4], values[5], values[6], sin = values[8], cos = values[9])
         return true
     }
 

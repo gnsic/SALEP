@@ -127,14 +127,42 @@ object Icons {
         horizontalLineTo(15f)
     }
 
+    val PreviousKey = icon("PreviousKey", mirrored = true) {
+        moveTo(15f, 5f)
+        lineTo(8f, 12f)
+        lineTo(15f, 19f)
+    }
+    val NextKey = icon("NextKey", mirrored = true) {
+        moveTo(9f, 5f)
+        lineTo(16f, 12f)
+        lineTo(9f, 19f)
+    }
+
+    /** An empty diamond is a place for a key, and a full one is a key. */
+    val AddKey = icon("AddKey") { diamond() }
+    val DeleteKey = icon("DeleteKey", isFull = true) { diamond() }
+
+    /** An icon that depends on something, with the same lines as all others. */
+    fun drawn(name: String, lines: PathBuilder.() -> Unit): ImageVector = icon(name, lines = lines)
+
+    private fun PathBuilder.diamond() {
+        moveTo(12f, 4f)
+        lineTo(20f, 12f)
+        lineTo(12f, 20f)
+        lineTo(4f, 12f)
+        close()
+    }
+
     private fun icon(
         name: String,
         mirrored: Boolean = false,
         width: Float = 2f,
+        isFull: Boolean = false,
         lines: PathBuilder.() -> Unit,
     ): ImageVector =
         ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f, autoMirror = mirrored)
             .path(
+                fill = if (isFull) SolidColor(Color.White) else null,
                 stroke = SolidColor(Color.White),
                 strokeLineWidth = width,
                 strokeLineCap = StrokeCap.Round,
