@@ -14,7 +14,7 @@ import java.io.Closeable
 import kotlin.math.abs
 
 /**
- * The sound of one video as 48 kHz stereo. Position 0 is the first stored sample of its first
+ * The sound of one file as 48 kHz stereo. Position 0 is the first stored sample of its first
  * audio track, as Rust counts them.
  *
  * Reading on from where the last piece ended continues decoding, so the pieces fit together
@@ -25,6 +25,9 @@ class SoundReader(context: Context, uri: Uri) : Closeable {
     private val codec: MediaCodec
     private val output = MediaCodec.BufferInfo()
     private val startUs: Long
+
+    /** Whether Android only guesses where a moment is in the file, and then names the wrong time. */
+    private val isGuessed: Boolean
 
     private var pcm = Pcm(AudioFormat.ENCODING_PCM_16BIT, 2)
     private var resampler: Resampler? = null
@@ -55,6 +58,7 @@ class SoundReader(context: Context, uri: Uri) : Closeable {
                 ?: throw VideoException(VideoException.UNREADABLE, "The sound of $uri is gone")
             extractor.selectTrack(track)
             startUs = extractor.sampleTime
+            isGuessed = format.mime == MediaFormat.MIMETYPE_AUDIO_MPEG
             codec = startDecoder(format)
         } catch (error: Exception) {
             extractor.release()
@@ -112,7 +116,13 @@ class SoundReader(context: Context, uri: Uri) : Closeable {
     private fun seek(position: Long, rate: Int) {
         // A decoder needs what comes before, or the first samples are not the real ones.
         val timeUs = startUs + position * 1_000_000 / rate - LEAD_IN_US
-        extractor.seekTo(maxOf(timeUs, startUs), MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+        if (isGuessed) {
+            // Counting the packets from the start gives the real time. Nothing is decoded for this.
+            extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            while (extractor.sampleTime < timeUs) if (!extractor.advance()) break
+        } else {
+            extractor.seekTo(maxOf(timeUs, startUs), MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+        }
         if (hasInput) codec.flush()
         held = NONE
         nextAt = UNKNOWN

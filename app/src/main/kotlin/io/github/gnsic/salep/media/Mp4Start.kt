@@ -7,12 +7,12 @@ import java.nio.channels.FileChannel
 
 /**
  * When the first stored picture and the first stored sound of an MP4 or MOV file play, in
- * microseconds. [audioUs] is null without sound.
+ * microseconds. [videoUs] is null without a picture, and [audioUs] without sound.
  *
- * Only the difference matters. Files keep it in edit lists, and Android 10 ignores those, so
+ * In a video, only the difference matters. Files keep it in edit lists, and Android 10 ignores those, so
  * reading it here gives the same answer on every phone.
  */
-data class Mp4Start(val videoUs: Long, val audioUs: Long?) {
+data class Mp4Start(val videoUs: Long?, val audioUs: Long?) {
     /** A box is a length, a four-letter type and its contents. Most contents are more boxes. */
     private class Box(val type: Int, val contents: ByteBuffer)
 
@@ -47,9 +47,13 @@ data class Mp4Start(val videoUs: Long, val audioUs: Long?) {
             val boxes = boxes(movie)
             val scale = boxes.find("mvhd")?.let(::timescale) ?: return null
             val tracks = boxes.filter { it.type == code("trak") }.map { boxes(it.contents) }
-            val video = tracks.firstOrNull { handler(it) == code("vide") } ?: return null
+            val video = tracks.firstOrNull { handler(it) == code("vide") }
             val audio = tracks.firstOrNull { handler(it) == code("soun") }
-            return Mp4Start(start(video, scale) ?: return null, audio?.let { start(it, scale) ?: return null })
+            if (video == null && audio == null) return null
+            return Mp4Start(
+                video?.let { start(it, scale) ?: return null },
+                audio?.let { start(it, scale) ?: return null },
+            )
         }
 
         /** The time of the first stored sample of a track. */

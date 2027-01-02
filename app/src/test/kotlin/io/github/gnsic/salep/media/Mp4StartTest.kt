@@ -37,6 +37,12 @@ class Mp4StartTest {
         assertEquals(Mp4Start(0, null), read(clip("vfr")))
     }
 
+    /** Music has no picture. Its first 1024 samples are not meant to be heard. */
+    @Test
+    fun soundAloneIsEnough() {
+        assertEquals(Mp4Start(null, -23_220), read(File("src/androidTest/assets/fixtures/song.m4a")))
+    }
+
     @Test
     fun otherAndDamagedFilesAreNotGuessedAt() {
         val file = folder.newFile()
