@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::error::Error;
-use crate::keys::{Angle, Value};
+use crate::keys::{Angle, Position, Value};
 use crate::model::{Canvas, Rotation};
 use crate::time::narrow;
 use crate::turn::{self, Turn, turn};
@@ -189,6 +189,47 @@ pub struct Moved {
     pub guide_x: Option<i64>,
     /// The level line it snapped to, from the top edge.
     pub guide_y: Option<i64>,
+    /// The placement in numbers for people.
+    pub shown: Shown,
+}
+
+/// A placement in the units that people use, each in hundredths.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shown {
+    /// Pixels from the middle of the canvas to the middle of the picture, to the right.
+    pub x: i64,
+    /// The same, downwards.
+    pub y: i64,
+    /// Percent.
+    pub scale: i64,
+    /// Degrees.
+    pub angle: i64,
+    /// Pixels.
+    pub width: i64,
+    /// Pixels.
+    pub height: i64,
+}
+
+/// A number that can be changed on its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    /// [`Shown::x`].
+    X,
+    /// [`Shown::y`].
+    Y,
+    /// [`Shown::scale`].
+    Scale,
+    /// [`Shown::angle`].
+    Angle,
+}
+
+/// How a number in [`Shown`] changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Adjust {
+    /// By so many hundredths.
+    By(i64),
+    /// To so many hundredths.
+    To(i64),
 }
 
 /// Angles snap to an eighth of a turn when they are this close, in thousandths of a degree.
@@ -234,7 +275,8 @@ pub(crate) fn move_by(
 
     let offset = |side: u32, at: i64, length: i64, outer: i128, offset: i32, by: i64| {
         let side = i128::from(side) * UNITS;
-        let to = round(side * i128::from(offset), MILLION) + i128::from(by);
+        let start = round(side * i128::from(offset), MILLION);
+        let to = start + i128::from(by);
         let outer_at = i128::from(at) + (i128::from(length) - outer).div_euclid(2);
         // The middle, the left or top edge, and the right or bottom edge, each with its line.
         let targets = [
@@ -249,8 +291,13 @@ pub(crate) fn move_by(
         // Its middle stays on the canvas. One that was put further away can only come closer.
         let (low, high) = (offset.min(-500_000), offset.max(500_000));
         let to = near.map_or(to, |(target, _)| target);
-        let offset = round(to * MILLION, side).clamp(low.into(), high.into());
-        let offset = i32::try_from(offset).map_err(|_| Error::InvalidPlacement)?;
+        // What doesn't move keeps the value that was set, even if pixels are not as exact.
+        let offset = if to == start {
+            offset
+        } else {
+            let offset = round(to * MILLION, side).clamp(low.into(), high.into());
+            i32::try_from(offset).map_err(|_| Error::InvalidPlacement)?
+        };
         let guide = near.map(|(_, line)| narrow(line)).transpose()?;
         Ok::<_, Error>((offset, guide))
     };
@@ -277,18 +324,90 @@ pub(crate) fn move_by(
         ..in_the_middle
     };
     Ok(Moved {
-        placement,
-        rect: place(canvas, width, height, rotation, &placement)?,
-        turn,
         guide_x,
         guide_y,
+        ..moved(canvas, size, placement)?
     })
 }
 
+/// Everything there is to know about a placement.
+fn moved(
+    canvas: Canvas,
+    (width, height, rotation): (u32, u32, Rotation),
+    placement: Placement,
+) -> Result<Moved, Error> {
+    let rect = place(canvas, width, height, rotation, &placement)?;
+    let pixels = |length: i64| narrow(round(i128::from(length) * HUNDRED, UNITS));
+    let offset = |offset: i32, side: u32| {
+        narrow(round(
+            i128::from(offset) * i128::from(side) * HUNDRED,
+            MILLION,
+        ))
+    };
+    Ok(Moved {
+        placement,
+        rect,
+        turn: turn(Angle(placement.angle)),
+        guide_x: None,
+        guide_y: None,
+        shown: Shown {
+            x: offset(placement.offset_x, canvas.width)?,
+            y: offset(placement.offset_y, canvas.height)?,
+            scale: narrow(round(placement.scale.into(), SCALE_STEP))?,
+            angle: narrow(round(placement.angle.into(), ANGLE_STEP))?,
+            width: pixels(rect.width)?,
+            height: pixels(rect.height)?,
+        },
+    })
+}
+
+const HUNDRED: i128 = 100;
+/// 0.01% in millionths.
+const SCALE_STEP: i128 = 100;
+/// 0.01 degrees in thousandths.
+const ANGLE_STEP: i128 = 10;
+
+/// Changes one number of a placement, to the nearest value that is possible. A number that
+/// already looks like that stays exactly as it is.
+pub(crate) fn adjust(
+    canvas: Canvas,
+    size: (u32, u32, Rotation),
+    from: &Placement,
+    part: Part,
+    change: Adjust,
+) -> Result<Moved, Error> {
+    let now = moved(canvas, size, *from)?;
+    let shown = match part {
+        Part::X => now.shown.x,
+        Part::Y => now.shown.y,
+        Part::Scale => now.shown.scale,
+        Part::Angle => now.shown.angle,
+    };
+    let to = match change {
+        Adjust::By(by) => i128::from(shown) + i128::from(by),
+        Adjust::To(to) => i128::from(to),
+    };
+    if to == i128::from(shown) {
+        return Ok(now);
+    }
+    let offset = |side: u32| round(to * MILLION, i128::from(side) * HUNDRED);
+    let mut placement = *from;
+    match part {
+        Part::X => placement.offset_x = Position::nearest(offset(canvas.width)),
+        Part::Y => placement.offset_y = Position::nearest(offset(canvas.height)),
+        Part::Scale => {
+            let scale = (to * SCALE_STEP).clamp(1_000, 100_000_000);
+            placement.scale = u32::try_from(scale).map_err(|_| Error::InvalidPlacement)?;
+        }
+        Part::Angle => placement.angle = Angle::nearest(to * ANGLE_STEP).0,
+    }
+    moved(canvas, size, placement)
+}
+
 /// The size of letters in 1/256 canvas pixels. `size` is in millionths of the shorter side.
-pub(crate) fn text_size(canvas: Canvas, size: u32, placement: &Placement) -> Result<i64, Error> {
+pub(crate) fn text_size(canvas: Canvas, size: u32, scale: u32) -> Result<i64, Error> {
     let side = i128::from(canvas.width.min(canvas.height)) * UNITS;
-    let scaled = side * i128::from(size) * i128::from(placement.scale);
+    let scaled = side * i128::from(size) * i128::from(scale);
     narrow(round(scaled, MILLION * MILLION).max(1))
 }
 

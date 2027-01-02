@@ -14,6 +14,9 @@ pub enum Error {
     InvalidRotation,
     InvalidCurve,
     InvalidKeys,
+    UnknownKey,
+    KeyOverlap,
+    KeyOutsideClip,
     InvalidAsset(&'static str),
     InvalidTimestamps(&'static str),
     InvalidText,
@@ -52,6 +55,9 @@ impl Error {
             Self::InvalidRotation => "invalidRotation",
             Self::InvalidCurve => "invalidCurve",
             Self::InvalidKeys => "invalidKeys",
+            Self::UnknownKey => "unknownKey",
+            Self::KeyOverlap => "keyOverlap",
+            Self::KeyOutsideClip => "keyOutsideClip",
             Self::InvalidAsset(_) => "invalidAsset",
             Self::InvalidTimestamps(_) => "invalidTimestamps",
             Self::InvalidText => "invalidText",
@@ -87,10 +93,13 @@ impl fmt::Display for Error {
             Self::InvalidCanvas => {
                 write!(f, "canvas sides must be even and from 16 to 16384 pixels")
             }
-            Self::InvalidPlacement => write!(f, "the offset or scale is out of range"),
+            Self::InvalidPlacement => write!(f, "the offset, scale or angle is out of range"),
             Self::InvalidRotation => write!(f, "rotation must be 0, 90, 180 or 270 degrees"),
             Self::InvalidCurve => write!(f, "the handles of the curve are out of range"),
             Self::InvalidKeys => write!(f, "keyframes are out of order or out of range"),
+            Self::UnknownKey => write!(f, "there is no keyframe"),
+            Self::KeyOverlap => write!(f, "another keyframe is in the way"),
+            Self::KeyOutsideClip => write!(f, "a keyframe must be inside its clip"),
             Self::InvalidAsset(why) => write!(f, "the media cannot be used: {why}"),
             Self::InvalidTimestamps(why) => write!(f, "the frame timestamps cannot be used: {why}"),
             Self::InvalidText => write!(

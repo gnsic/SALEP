@@ -162,6 +162,11 @@ impl From<Position> for [i32; 2] {
 impl Position {
     /// Ten canvases away.
     const MOST: i32 = 10_000_000;
+
+    /// The nearest offset that is possible.
+    pub(crate) fn nearest(offset: i128) -> i32 {
+        within(offset, -Self::MOST, Self::MOST)
+    }
 }
 
 impl Value for Position {
@@ -172,8 +177,8 @@ impl Value for Position {
 
     fn blend(from: Self, to: Self, mix: impl Fn(i32, i32) -> i128) -> Self {
         Self {
-            x: within(mix(from.x, to.x), -Self::MOST, Self::MOST),
-            y: within(mix(from.y, to.y), -Self::MOST, Self::MOST),
+            x: Self::nearest(mix(from.x, to.x)),
+            y: Self::nearest(mix(from.y, to.y)),
         }
     }
 }
@@ -248,6 +253,12 @@ pub struct Key<V> {
 ))]
 pub struct Keys<V: Value>(Vec<Key<V>>);
 
+impl<V: Value> Default for Keys<V> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
+
 impl<V: Value> TryFrom<Vec<Key<V>>> for Keys<V> {
     type Error = Error;
 
@@ -265,13 +276,61 @@ impl<V: Value> From<Keys<V>> for Vec<Key<V>> {
 impl<V: Value> Keys<V> {
     /// Checks that keys are in order and in range.
     pub fn new(keys: Vec<Key<V>>) -> Result<Self, Error> {
-        let near = -MAX_FRAME..=MAX_FRAME;
-        let in_range = |key: &Key<V>| near.contains(&key.at) && key.value.is_valid();
-        if keys.iter().all(in_range) && keys.is_sorted_by(|a, b| a.at < b.at) {
-            Ok(Self(keys))
-        } else {
-            Err(Error::InvalidKeys)
+        let keys = Self(keys);
+        keys.check()?;
+        Ok(keys)
+    }
+
+    /// The keys in order.
+    pub fn iter(&self) -> impl Iterator<Item = &Key<V>> {
+        self.0.iter()
+    }
+
+    /// Whether there are none.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Changes the value at a frame. A new key goes on like the one before it.
+    pub(crate) fn set(&mut self, at: Frame, value: V) {
+        match self.0.binary_search_by_key(&at, |key| key.at) {
+            Ok(n) => {
+                if let Some(key) = self.0.get_mut(n) {
+                    key.value = value;
+                }
+            }
+            Err(n) => {
+                let before = n.checked_sub(1).and_then(|n| self.0.get(n));
+                let curve = before.map_or(Curve::Linear, |key| key.curve);
+                self.0.insert(n, Key { at, value, curve });
+            }
         }
+    }
+
+    /// No frame from 0 up to but not including `length` has a larger `measure` than this.
+    ///
+    /// A Bézier curve never leaves the space between its ends and its handles.
+    pub(crate) fn reach(&self, length: Frame, measure: impl Fn(V) -> i32) -> Option<i32> {
+        let ends = [0, length - 1]
+            .into_iter()
+            .filter_map(|at| self.value_at(at));
+        let segments = self.0.windows(2).filter_map(|pair| match pair {
+            [a, b] if a.at < length && b.at > 0 => Some((a, b)),
+            _ => None,
+        });
+        let handles = segments.flat_map(|(a, b)| {
+            let values = match a.curve {
+                Curve::Bezier(Bezier([_, y1, _, y2])) => [0, y1, y2, 1_000],
+                Curve::Linear | Curve::Hold => [0; 4],
+            };
+            values.map(|done| {
+                V::blend(a.value, b.value, |from, to| {
+                    let way = i128::from(to) - i128::from(from);
+                    i128::from(from) + round(way * i128::from(done), THOUSAND)
+                })
+            })
+        });
+        ends.chain(handles).map(measure).max()
     }
 
     /// The value at a frame, counted like [`Key::at`]. Without keys there is none.
@@ -292,5 +351,120 @@ impl<V: Value> Keys<V> {
             (Some(only), None) | (None, Some(only)) => Some(only.value),
             (None, None) => None,
         }
+    }
+}
+
+/// What can be done with keys without knowing what their values are.
+pub(crate) trait KeyList {
+    fn len(&self) -> usize;
+    fn check(&self) -> Result<(), Error>;
+    /// The frame of a key, by its position in the list.
+    fn frame(&self, n: usize) -> Option<Frame>;
+    /// The position of the first key after a frame.
+    fn first_after(&self, at: Frame) -> usize;
+    fn curve(&self, n: usize) -> Option<Curve>;
+    fn set_curve(&mut self, n: usize, curve: Curve);
+    /// Removes the key at a frame, if there is one.
+    fn remove(&mut self, at: Frame) -> bool;
+    fn clear(&mut self);
+    /// Moves the key at a frame, if there is one. Nothing may be in its way.
+    fn move_key(&mut self, from: Frame, to: Frame);
+    /// Makes all frames lower by the same number.
+    fn shift(&mut self, by: Frame);
+    fn change_rate(&mut self, convert: &dyn Fn(Frame) -> Result<Frame, Error>)
+    -> Result<(), Error>;
+}
+
+impl<V: Value> KeyList for Keys<V> {
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    fn check(&self) -> Result<(), Error> {
+        let near = -MAX_FRAME..=MAX_FRAME;
+        let in_range = |key: &Key<V>| near.contains(&key.at) && key.value.is_valid();
+        if self.0.iter().all(in_range) && self.0.is_sorted_by(|a, b| a.at < b.at) {
+            Ok(())
+        } else {
+            Err(Error::InvalidKeys)
+        }
+    }
+
+    fn frame(&self, n: usize) -> Option<Frame> {
+        self.0.get(n).map(|key| key.at)
+    }
+
+    fn first_after(&self, at: Frame) -> usize {
+        self.0.partition_point(|key| key.at <= at)
+    }
+
+    fn curve(&self, n: usize) -> Option<Curve> {
+        self.0.get(n).map(|key| key.curve)
+    }
+
+    fn set_curve(&mut self, n: usize, curve: Curve) {
+        if let Some(key) = self.0.get_mut(n) {
+            key.curve = curve;
+        }
+    }
+
+    fn remove(&mut self, at: Frame) -> bool {
+        let found = self.0.binary_search_by_key(&at, |key| key.at);
+        found.map(|n| self.0.remove(n)).is_ok()
+    }
+
+    fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    fn move_key(&mut self, from: Frame, to: Frame) {
+        if let Some(key) = self.0.iter_mut().find(|key| key.at == from) {
+            key.at = to;
+        }
+    }
+
+    fn shift(&mut self, by: Frame) {
+        for key in &mut self.0 {
+            key.at -= by;
+        }
+    }
+
+    /// Several keys can meet at one frame. The last one stays there. The first one goes one
+    /// frame earlier if that is free, so that a sudden jump stays sudden.
+    fn change_rate(
+        &mut self,
+        convert: &dyn Fn(Frame) -> Result<Frame, Error>,
+    ) -> Result<(), Error> {
+        let mut keys: Vec<Key<V>> = Vec::with_capacity(self.0.len());
+        // Whether the last key in `keys` is the first of its frame.
+        let mut is_first = false;
+        for key in &self.0 {
+            let key = Key {
+                at: convert(key.at)?,
+                ..*key
+            };
+            let (last, before) = match keys.as_mut_slice() {
+                [.., before, last] => (Some(last), Some(before.at)),
+                [last] => (Some(last), None),
+                [] => (None, None),
+            };
+            match last.filter(|last| last.at == key.at) {
+                Some(last) if is_first && before != Some(key.at - 1) => {
+                    last.at -= 1;
+                    keys.push(key);
+                    is_first = false;
+                }
+                Some(last) => {
+                    *last = key;
+                    is_first = false;
+                }
+                None => {
+                    keys.push(key);
+                    is_first = true;
+                }
+            }
+        }
+        self.0 = keys;
+        Ok(())
     }
 }

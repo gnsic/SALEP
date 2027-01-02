@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic, clippy::as_conversions, missing_docs)]
 
+mod animation;
 mod command;
 mod error;
 mod keys;
@@ -18,6 +19,7 @@ mod text;
 mod time;
 mod turn;
 
+pub use animation::{Animation, KeyInfo, Property, Values};
 pub use command::Command;
 pub use error::Error;
 pub use keys::{Angle, Bezier, Curve, Key, Keys, Position, Scale, Value};
@@ -25,7 +27,7 @@ pub use model::{
     Asset, AssetId, AssetKind, Canvas, Clip, ClipId, NewAsset, NewAudio, NewImage, NewMedia,
     Project, Rotation, Track, TrackId, TrackKind,
 };
-pub use placement::{FitMode, Gesture, Moved, Placement, Rect, place};
+pub use placement::{Adjust, FitMode, Gesture, Moved, Part, Placement, Rect, Shown, place};
 pub use resolve::{AudioSegment, Thumbnail, VideoFrame};
 pub use session::Session;
 pub use snap::{Grip, Span};

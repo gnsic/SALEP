@@ -6,20 +6,21 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use crate::animation::{KeyInfo, Property};
 use crate::command::Command;
 use crate::error::Error;
 use crate::model::{
-    Asset, AssetId, AssetKind, Canvas, ClipId, NewMedia, Project, Rotation, Track, TrackId,
+    Asset, AssetId, AssetKind, Canvas, Clip, ClipId, NewMedia, Project, Rotation, Track, TrackId,
     TrackKind,
 };
-use crate::placement::{self, Gesture, Moved};
+use crate::placement::{self, Adjust, Gesture, Moved, Part};
 use crate::resolve::{self, AudioSegment, Thumbnail, VideoFrame};
 use crate::snap::{self, Grip, Span};
 use crate::time::{Frame, Timebase, check_frame, narrow};
 
 /// The format of v0.1.0: one video track and nothing else.
 const FIRST_SCHEMA: u32 = 1;
-/// Adds layers and angles. It is only written for projects that use them.
+/// Adds layers, angles and keys. It is only written for projects that use them.
 const SECOND_SCHEMA: u32 = 2;
 const UNDO_STEPS: usize = 200;
 
@@ -48,6 +49,8 @@ struct SchemaVersion {
 #[serde(rename_all = "camelCase")]
 struct State {
     project: ProjectFile,
+    /// Where to draw keys, for clips that have any.
+    keys: Vec<ClipKeys>,
     /// The app has to stop playback before the frame numbers change.
     undo_changes_rate: bool,
     redo_changes_rate: bool,
@@ -56,6 +59,13 @@ struct State {
     can_undo: bool,
     can_redo: bool,
     media: Vec<Media>,
+}
+
+#[derive(Serialize)]
+struct ClipKeys {
+    clip: ClipId,
+    /// Each frame once, without those that the clip hides.
+    frames: Vec<Frame>,
 }
 
 #[derive(Serialize)]
@@ -164,10 +174,19 @@ impl Session {
                 height,
             })
         };
+        let clips = self.current.tracks.iter().flat_map(|t| &t.clips);
+        let keys = |clip: &Clip| ClipKeys {
+            clip: clip.id,
+            frames: clip.visible_keys(),
+        };
         Ok(serde_json::to_vec(&State {
             project: self.file(),
             undo_changes_rate: self.changes_rate(self.undo.back()),
             redo_changes_rate: self.changes_rate(self.redo.last()),
+            keys: clips
+                .filter(|c| !c.animation.is_empty())
+                .map(keys)
+                .collect(),
             length: self.length(),
             revision: self.revision,
             can_undo: self.can_undo(),
@@ -438,7 +457,8 @@ impl Session {
         resolve::lowest_visible(&self.current, self.timebase(), index, frame)
     }
 
-    /// Where the picture of a clip goes when fingers move, zoom and turn it.
+    /// Where the picture of a clip goes when fingers move, zoom and turn it from where it is at a
+    /// frame.
     ///
     /// Within `threshold`, in 1/256 canvas pixels, it snaps to the middle and the edges of the
     /// canvas. If that is more than 0, an angle that is turned snaps to every 45 degrees. The
@@ -446,21 +466,64 @@ impl Session {
     pub fn move_picture(
         &self,
         clip: ClipId,
+        frame: Frame,
         gesture: Gesture,
         threshold: i64,
     ) -> Result<Moved, Error> {
-        let (track, clip) = self.current.clip(clip)?;
-        if !track.kind.is_picture() {
-            return Err(Error::WrongLayer(track.id));
-        }
+        check_frame(frame)?;
+        let clip = self.picture(clip)?;
         let size = resolve::stored_size(&self.current, clip)?;
-        placement::move_by(
-            self.current.canvas,
-            size,
-            &clip.placement,
-            gesture,
-            threshold,
-        )
+        let from = clip.placement_at(frame);
+        placement::move_by(self.current.canvas, size, &from, gesture, threshold)
+    }
+
+    /// Where the picture of a clip goes when one number of its placement at a frame changes. The
+    /// result is the nearest one that is possible.
+    pub fn adjust_picture(
+        &self,
+        clip: ClipId,
+        frame: Frame,
+        part: Part,
+        change: Adjust,
+    ) -> Result<Moved, Error> {
+        check_frame(frame)?;
+        let clip = self.picture(clip)?;
+        let size = resolve::stored_size(&self.current, clip)?;
+        let from = clip.placement_at(frame);
+        placement::adjust(self.current.canvas, size, &from, part, change)
+    }
+
+    /// The keys of one property around a frame.
+    pub fn key_info(
+        &self,
+        clip: ClipId,
+        property: Property,
+        frame: Frame,
+    ) -> Result<KeyInfo, Error> {
+        self.picture(clip)?.key_info(property, frame)
+    }
+
+    /// Where the keys at `from` would be if the finger that drags them let go at `to`, as the
+    /// frame for [`Command::MoveKeys`]. That command never fails.
+    pub fn drag_key(
+        &self,
+        clip: ClipId,
+        from: Frame,
+        to: Frame,
+        playhead: Option<Frame>,
+        threshold: Frame,
+    ) -> Result<Frame, Error> {
+        snap::drag_key(self.picture(clip)?, from, to, playhead, threshold)
+    }
+
+    /// A clip that can be seen.
+    fn picture(&self, clip: ClipId) -> Result<&Clip, Error> {
+        let (track, clip) = self.current.clip(clip)?;
+        if track.kind.is_picture() {
+            Ok(clip)
+        } else {
+            Err(Error::WrongLayer(track.id))
+        }
     }
 
     /// Replaces `out` with what a track plays from `start` up to but not including `end`.

@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{NTSC_30, json, media, new_session};
+use common::{KeyStep, NTSC_30, check_keys, json, key_step, media, new_session};
 use proptest::prelude::*;
 use salep_core::{
     Align, AssetId, AssetKind, AudioSegment, Clip, ClipId, Command, Error, FitMode, Font, Gesture,
@@ -999,7 +999,7 @@ fn move_picture(
     threshold: i64,
 ) -> Result<(Placement, Rect), Error> {
     let turn = 0;
-    s.move_picture(clip, Gesture { dx, dy, zoom, turn }, threshold)
+    s.move_picture(clip, 0, Gesture { dx, dy, zoom, turn }, threshold)
         .map(|moved| (moved.placement, moved.rect))
 }
 
@@ -1105,6 +1105,7 @@ enum Step {
     DeleteLayer { layer: usize },
     Volume { layer: usize, volume: u32 },
     Rate { rate: usize },
+    Key { pick: usize, step: KeyStep },
     Undo,
     Redo,
 }
@@ -1116,6 +1117,7 @@ fn step() -> impl Strategy<Value = Step> {
         3 => (pick.clone(), -2i64..400).prop_map(|(pick, start)| Step::Move { pick, start }),
         3 => (pick.clone(), -40i64..40, any::<bool>()).prop_map(|(pick, by, end)| Step::Trim { pick, by, end }),
         2 => (pick.clone(), 0i64..40).prop_map(|(pick, by)| Step::Split { pick, by }),
+        5 => (pick.clone(), key_step()).prop_map(|(pick, step)| Step::Key { pick, step }),
         2 => (pick, any::<bool>()).prop_map(|(pick, ripple)| Step::Delete { pick, ripple }),
         2 => (layer.clone(), any::<bool>()).prop_map(|(layer, up)| Step::Order { layer, up }),
         1 => layer.clone().prop_map(|layer| Step::DeleteLayer { layer }),
@@ -1197,6 +1199,7 @@ fn run(s: &mut Session, step: &Step) -> Result<(), Error> {
                 den: to.den(),
             }
         }
+        Step::Key { pick, ref step } => step.command(clip(pick).0, clip(pick).1),
         Step::Undo => return s.undo(),
         Step::Redo => return s.redo(),
     };
@@ -1223,6 +1226,8 @@ fn check_rules(s: &Session) {
         for c in &track.clips {
             assert!(c.start >= end && c.length >= 1);
             end = c.end();
+            check_keys(c);
+            assert!(c.animation.is_empty() || track.kind != TrackKind::Audio);
             let asset = p.assets.iter().find(|a| a.id == c.asset).map(|a| a.kind);
             let (wanted, still) = match track.kind {
                 TrackKind::Video => (Some(AssetKind::Video), false),

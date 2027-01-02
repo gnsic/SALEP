@@ -483,7 +483,7 @@ pub extern "system" fn Java_io_github_gnsic_salep_core_NativeCore_movePicture<'l
             let clip = ClipId(id(clip));
             let turn = 0;
             let gesture = Gesture { dx, dy, zoom, turn };
-            Ok(open.session.move_picture(clip, gesture, threshold)?)
+            Ok(open.session.move_picture(clip, 0, gesture, threshold)?)
         })?;
         let values: [jlong; PICTURE_VALUES] = [
             placement.offset_x.into(),

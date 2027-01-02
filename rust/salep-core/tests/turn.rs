@@ -153,7 +153,7 @@ fn a_turned_video_hides_only_what_it_covers() {
 }
 
 fn moved(s: &Session, clip: ClipId, gesture: Gesture, threshold: i64) -> Moved {
-    s.move_picture(clip, gesture, threshold * PX).unwrap()
+    s.move_picture(clip, 0, gesture, threshold * PX).unwrap()
 }
 
 const STILL: Gesture = Gesture {

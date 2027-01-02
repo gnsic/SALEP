@@ -2,8 +2,10 @@
 //! Helpers shared by the integration tests.
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use proptest::prelude::*;
 use salep_core::{
-    AssetId, AudioSegment, Canvas, ClipId, Command, NewAsset, Session, Timebase, TrackId,
+    Angle, AssetId, AudioSegment, Canvas, Clip, ClipId, Command, Curve, NewAsset, Position,
+    Property, Scale, Session, Timebase, TrackId, Values,
 };
 
 pub const NTSC_30: (u32, u32) = (30_000, 1001);
@@ -98,4 +100,99 @@ pub fn heard(segments: &[AudioSegment]) -> Vec<(i64, AssetId, i64)> {
             (0..s.count).map(move |i| (s.timeline_sample + i, s.asset, s.source_sample + i))
         })
         .collect()
+}
+
+/// One random edit of the keys of a clip. Frames count from its start.
+#[derive(Debug, Clone)]
+pub struct KeyStep {
+    kind: u8,
+    property: Property,
+    at: i64,
+    value: i32,
+}
+
+pub fn key_step() -> impl Strategy<Value = KeyStep> {
+    let property = prop::sample::select(vec![Property::Position, Property::Scale, Property::Angle]);
+    // Adding and setting are more likely, so that there is something to change.
+    (0u8..9, property, -3i64..40, -100i32..2_000).prop_map(|(kind, property, at, value)| KeyStep {
+        kind,
+        property,
+        at,
+        value,
+    })
+}
+
+impl KeyStep {
+    /// The command for a clip that starts at `start`.
+    pub fn command(&self, clip: ClipId, start: i64) -> Command {
+        let KeyStep {
+            property, value, ..
+        } = *self;
+        let frame = start + self.at;
+        let mut values = Values::default();
+        match property {
+            Property::Position => {
+                values.position = Some(Position {
+                    x: value * 900,
+                    y: -value * 9_000,
+                });
+            }
+            Property::Scale => values.scale = Some(Scale(value * 2_000)),
+            Property::Angle => values.angle = Some(Angle(value * 30_000)),
+        }
+        match self.kind {
+            0..=2 => Command::AddKey {
+                clip,
+                frame,
+                property,
+            },
+            3 | 4 => Command::SetValues {
+                clip,
+                frame,
+                values,
+            },
+            5 => Command::DeleteKey {
+                clip,
+                frame,
+                property,
+            },
+            6 => Command::ClearKeys {
+                clip,
+                frame,
+                property,
+            },
+            7 => Command::MoveKeys {
+                clip,
+                from: frame,
+                to: frame + i64::from(value % 9),
+            },
+            _ => {
+                let curve = Curve::bezier(value.clamp(0, 1_000), value, 300, 1_900);
+                let curve = curve.unwrap_or(Curve::Hold);
+                Command::SetCurve {
+                    clip,
+                    frame,
+                    property,
+                    curve,
+                }
+            }
+        }
+    }
+}
+
+/// Keys are always in order, and what is shown is always possible.
+pub fn check_keys(clip: &Clip) {
+    let animation = &clip.animation;
+    let lists: [Vec<i64>; 3] = [
+        animation.position.iter().map(|k| k.at).collect(),
+        animation.scale.iter().map(|k| k.at).collect(),
+        animation.angle.iter().map(|k| k.at).collect(),
+    ];
+    assert!(lists.iter().all(|l| l.is_sorted_by(|a, b| a < b)));
+    for frame in clip.start..clip.end() {
+        let shown = clip.placement_at(frame);
+        assert!((1_000..=100_000_000).contains(&shown.scale));
+        assert!(shown.offset_x.abs() <= 10_000_000 && shown.offset_y.abs() <= 10_000_000);
+        assert!(shown.angle.abs() <= 36_000_000);
+    }
 }

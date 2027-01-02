@@ -104,15 +104,15 @@ pub(crate) fn video<'a>(
         return Ok(VideoFrame::Gap { output_us });
     };
     let (width, height, rotation) = stored_size(project, clip)?;
-    let rect = place(project.canvas, width, height, rotation, &clip.placement)?;
-    let turn = turn(Angle(clip.placement.angle));
-    let is_soft = turn != Turn::NONE;
+    let placement = clip.placement_at(frame);
+    let rect = place(project.canvas, width, height, rotation, &placement)?;
+    let turn = turn(Angle(placement.angle));
+    let is_soft = turn != Turn::NONE || !clip.animation.is_empty();
     if let Some(text) = &clip.text {
-        let size = text_size(project.canvas, text.size, &clip.placement)?;
         return Ok(VideoFrame::Text {
             clip: clip.id,
-            size,
-            largest: size,
+            size: text_size(project.canvas, text.size, placement.scale)?,
+            largest: text_size(project.canvas, text.size, clip.largest_scale())?,
             rect,
             turn,
             is_soft,
