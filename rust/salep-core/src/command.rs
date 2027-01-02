@@ -79,6 +79,7 @@ impl Command {
                     source_in,
                     hold: 0,
                     placement: Placement::default(),
+                    text: None,
                 };
                 insert_checked(track, clip)
             }

@@ -9,13 +9,17 @@ use serde::{Deserialize, Serialize};
 use crate::command::Command;
 use crate::error::Error;
 use crate::model::{
-    Asset, AssetId, Canvas, ClipId, NewAsset, Project, Rotation, Track, TrackId, TrackKind,
+    Asset, AssetId, AssetKind, Canvas, ClipId, NewAsset, Project, Rotation, Track, TrackId,
+    TrackKind,
 };
 use crate::resolve::{self, AudioSegment, Thumbnail, VideoFrame};
 use crate::snap::{self, Grip, Span};
 use crate::time::{Frame, Timebase, check_frame, narrow};
 
-const SCHEMA_VERSION: u32 = 1;
+/// The format of v0.1.0: one video track and nothing else.
+const FIRST_SCHEMA: u32 = 1;
+/// Adds layers. It is only written for projects that use them.
+const LAYERS_SCHEMA: u32 = 2;
 const UNDO_STEPS: usize = 200;
 
 /// The project file. The order of the fields is the order in the file.
@@ -84,11 +88,7 @@ pub struct Session {
 impl Session {
     /// Starts a new project with one empty video track.
     pub fn create(name: &str, timebase: Timebase, canvas: Canvas) -> Result<Self, Error> {
-        let track = Track {
-            id: TrackId(1),
-            kind: TrackKind::Video,
-            clips: Vec::new(),
-        };
+        let track = Track::new(TrackId(1), TrackKind::Video);
         let project = Project {
             name: name.trim().to_owned(),
             timebase,
@@ -102,7 +102,7 @@ impl Session {
     /// Opens a project file. Its timestamp tables have to be attached afterwards.
     pub fn open(json: &[u8]) -> Result<Self, Error> {
         let SchemaVersion { schema_version } = serde_json::from_slice(json)?;
-        if schema_version != SCHEMA_VERSION {
+        if !(FIRST_SCHEMA..=LAYERS_SCHEMA).contains(&schema_version) {
             return Err(Error::UnsupportedSchema(schema_version));
         }
         let file: ProjectFile = serde_json::from_slice(json)?;
@@ -130,7 +130,11 @@ impl Session {
 
     fn file(&self) -> ProjectFile {
         ProjectFile {
-            schema_version: SCHEMA_VERSION,
+            schema_version: if self.current.has_layers() {
+                LAYERS_SCHEMA
+            } else {
+                FIRST_SCHEMA
+            },
             name: self.current.name.clone(),
             timebase: self.timebase(),
             canvas: self.current.canvas,
@@ -243,6 +247,7 @@ impl Session {
         let id = AssetId(self.next_id);
         let asset = Asset {
             id,
+            kind: AssetKind::Video,
             uri: new.uri,
             name: new.name,
             origin_us,

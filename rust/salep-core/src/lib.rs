@@ -13,17 +13,20 @@ mod placement;
 mod resolve;
 mod session;
 mod snap;
+mod text;
 mod time;
 
 pub use command::Command;
 pub use error::Error;
 pub use model::{
-    Asset, AssetId, Canvas, Clip, ClipId, NewAsset, Project, Rotation, Track, TrackId, TrackKind,
+    Asset, AssetId, AssetKind, Canvas, Clip, ClipId, NewAsset, Project, Rotation, Track, TrackId,
+    TrackKind,
 };
 pub use placement::{FitMode, Placement, Rect, place};
 pub use resolve::{AudioSegment, Thumbnail, VideoFrame};
 pub use session::Session;
 pub use snap::{Grip, Span};
+pub use text::{Align, Font, Text};
 pub use time::{Frame, MAX_FRAME, SAMPLE_RATE, Timebase, audio_lead};
 
 /// The version shared by the Rust core and the Android app.
