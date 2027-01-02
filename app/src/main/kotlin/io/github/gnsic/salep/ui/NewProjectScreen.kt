@@ -52,15 +52,7 @@ fun NewProjectScreen(model: AppModel, number: Int, presets: List<CanvasPreset>) 
             Section(stringResource(R.string.canvas), stringResource(R.string.canvas_explanation))
             CanvasPicker(canvas, presets)
             Section(stringResource(R.string.frame_rate_title), stringResource(R.string.frame_rate_explanation))
-            FlowRow(
-                Modifier.selectableGroup(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                for (rate in Timebase.entries) {
-                    Choice(rate == timebase, { timebase = rate }) { Label(rate.label) }
-                }
-            }
+            RatePicker(timebase) { timebase = it }
         }
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             model.problem?.let { ErrorText(problemText(it)) }
@@ -72,6 +64,17 @@ fun NewProjectScreen(model: AppModel, number: Int, presets: List<CanvasPreset>) 
                 enabled = !model.isBusy,
             )
         }
+    }
+}
+
+@Composable
+fun RatePicker(selected: Timebase, onSelect: (Timebase) -> Unit) {
+    FlowRow(
+        Modifier.selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        for (rate in Timebase.entries) Choice(rate == selected, { onSelect(rate) }) { Label(rate.label) }
     }
 }
 

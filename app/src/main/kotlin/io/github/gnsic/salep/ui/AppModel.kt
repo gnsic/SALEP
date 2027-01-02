@@ -205,15 +205,27 @@ class AppModel(private val app: Application, private val savedState: SavedStateH
         showProjects()
     }
 
-    fun undo() = edit { if (it.state.canUndo) it.undo() }
+    fun undo() {
+        if (editor?.undoChangesRate == true) pause()
+        edit { if (it.state.canUndo) it.undo() }
+    }
 
-    fun redo() = edit { if (it.state.canRedo) it.redo() }
+    fun redo() {
+        if (editor?.redoChangesRate == true) pause()
+        edit { if (it.state.canRedo) it.redo() }
+    }
 
     fun retrySave() = edit { it.save() }
 
     fun setCanvas(canvas: Canvas, onDone: () -> Unit) = edit(onDone) {
         checkCanvas(canvas)
         it.apply(Command.setCanvas(canvas))
+    }
+
+    /** Pauses first, because playback counts frames. */
+    fun setTimebase(timebase: Timebase, onDone: () -> Unit) {
+        pause()
+        edit(onDone) { it.apply(Command.setTimebase(timebase)) }
     }
 
     fun setFills(clip: Long, fills: Boolean) = edit { it.apply(Command.setPlacement(clip, fills)) }
@@ -515,7 +527,15 @@ class AppModel(private val app: Application, private val savedState: SavedStateH
     }
 
     private fun showEditor(editor: Screen.Editor) {
+        val old = this.editor?.timebase
         screen = editor
+        val timebase = editor.project.timebase
+        if (old != null && old != timebase) {
+            // All frame numbers from before mean something else now.
+            if (isPlaying) stopPlayback()
+            cancelDrag()
+            moveTo(timebase.frameFrom(old, frame))
+        }
         if (editor.project.clips.none { it.id == selected }) selected = null
         val playing = run
         val editing = project

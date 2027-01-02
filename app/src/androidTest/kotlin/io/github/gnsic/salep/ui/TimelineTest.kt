@@ -10,6 +10,7 @@ import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.gnsic.salep.MainActivity
+import io.github.gnsic.salep.R
 import io.github.gnsic.salep.core.Canvas
 import io.github.gnsic.salep.core.Clip
 import io.github.gnsic.salep.core.Project
@@ -20,6 +21,7 @@ import io.github.gnsic.salep.media.Fixtures
 import io.github.gnsic.salep.media.VideoFile
 import java.io.File
 import java.io.IOException
+import kotlin.math.abs
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -260,6 +262,66 @@ class TimelineTest {
         // It reaches the end on its own.
         find("Play")
         assertEquals("the last frame", 359, playhead())
+    }
+
+    private fun changeRate(from: String, to: String) {
+        tap("$from fps")
+        tap(to)
+        tap("Change frame rate")
+    }
+
+    @Test
+    fun changingTheFrameRateIsOneStep() {
+        val before = whole
+        repeat(2) { tap("Next frame") }
+        find("00:00:00:02")
+        val place = find(CLIP)
+        changeRate("30", "60")
+        assertEquals("the same three seconds", 180, waitForClips("changing the rate") { it != before }.single().length)
+        find("60 fps")
+        find("00:00:00:04")
+        waitFor("the clip staying in its place") {
+            true.takeIf { find(CLIP).let { abs(it.left - place.left) <= 2 && abs(it.right - place.right) <= 2 } }
+        }
+        checkOneUndoStep(before)
+        find("30 fps")
+        find("00:00:00:02")
+    }
+
+    @Test
+    fun aRateThatIsTooSlowForAClipIsRefused() {
+        repeat(2) { tap("Next frame") }
+        find("00:00:00:02")
+        tap("Split")
+        waitForClips("splitting") { it.size == 2 }
+        tap("Next frame")
+        find("00:00:00:03")
+        waitFor("being able to split") { true.takeIf { isEnabled("Split") } }
+        tap("Split")
+        val before = waitForClips("splitting again") { it.size == 3 }
+        // The clip in the middle has one frame, from 1.6 to 2.4 at 24 fps.
+        changeRate("30", "24")
+        find(Fixtures.context.getString(R.string.problem_clip_too_short))
+        assertEquals(before, whole)
+        tap("Cancel")
+        find("30 fps")
+    }
+
+    /** Playback counts frames, and they are others afterwards. */
+    @Test
+    fun anotherFrameRatePauses() {
+        openLongProject()
+        tap("Play")
+        waitFor("the playhead moving") { true.takeIf { playhead() > 0 } }
+        changeRate("30", "24")
+        find("24 fps")
+        find("Play")
+        assertEquals(4 * 72L, whole.sumOf { it.length })
+        tap("Play")
+        find("Pause")
+        tap("Undo")
+        find("30 fps")
+        find("Play")
     }
 
     @Test

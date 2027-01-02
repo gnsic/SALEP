@@ -122,8 +122,9 @@ fun Timeline(model: AppModel, project: ProjectState) {
     LaunchedEffect(view.width, project.length) {
         if (view.width > 0 && view.pixelsPerFrame == 0f) view.fit(project.length, gestures.widestFrame())
     }
+    LaunchedEffect(project.timebase) { view.countIn(project.timebase, gestures.widestFrame()) }
     // Buttons and edits move the playhead too. A finger moves the view itself.
-    LaunchedEffect(model.frame, gestures.isMoving) {
+    LaunchedEffect(model.frame, gestures.isMoving, project.timebase) {
         if (!gestures.isMoving) view.center = model.frame.toDouble()
     }
     LaunchedEffect(model.drag != null) { if (model.drag != null) gestures.followFinger() }

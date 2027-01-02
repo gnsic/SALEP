@@ -68,6 +68,9 @@ data class ProjectState(
     val revision: Long,
     val canUndo: Boolean,
     val canRedo: Boolean,
+    /** Whether undo or redo changes the frame rate, and with it all frame numbers. */
+    val undoChangesRate: Boolean,
+    val redoChangesRate: Boolean,
     val assets: List<Asset>,
     /** The ID of the video track, and its clips from first to last. */
     val track: Long,
@@ -97,6 +100,8 @@ data class ProjectState(
                 revision = state.getLong("revision"),
                 canUndo = state.getBoolean("canUndo"),
                 canRedo = state.getBoolean("canRedo"),
+                undoChangesRate = state.getBoolean("undoChangesRate"),
+                redoChangesRate = state.getBoolean("redoChangesRate"),
                 assets = project.getJSONArray("assets").objects().map {
                     val id = it.getLong("id")
                     val more = media.getValue(id)
@@ -127,6 +132,10 @@ data class ProjectState(
 object Command {
     fun setCanvas(canvas: Canvas): JSONObject =
         JSONObject().put("type", "setCanvas").put("width", canvas.width).put("height", canvas.height)
+
+    /** Moves every cut to the nearest frame of another frame rate. */
+    fun setTimebase(timebase: Timebase): JSONObject =
+        JSONObject().put("type", "setTimebase").put("num", timebase.num).put("den", timebase.den)
 
     fun rename(name: String): JSONObject = JSONObject().put("type", "rename").put("name", name)
 

@@ -25,6 +25,7 @@ fun problemText(code: String): String = when (code) {
     VideoException.NO_VIDEO -> stringResource(R.string.problem_no_video)
     VideoException.UNSUPPORTED -> stringResource(R.string.problem_unsupported)
     "assetTooShort" -> stringResource(R.string.problem_too_short)
+    "emptyClip" -> stringResource(R.string.problem_clip_too_short)
     "invalidTimestamps", "invalidAsset" -> stringResource(R.string.problem_timing)
     AppModel.NO_SOUND -> stringResource(R.string.problem_no_sound)
     AppModel.EXPORT_STOPPED -> stringResource(R.string.problem_export_stopped)

@@ -37,6 +37,7 @@ import io.github.gnsic.salep.R
 import io.github.gnsic.salep.core.Canvas
 import io.github.gnsic.salep.core.Clip
 import io.github.gnsic.salep.core.ProjectState
+import io.github.gnsic.salep.core.Timebase
 import io.github.gnsic.salep.media.Shown
 import io.github.gnsic.salep.ui.kit.Button
 import io.github.gnsic.salep.ui.kit.ButtonKind
@@ -53,6 +54,7 @@ import io.github.gnsic.salep.ui.kit.Type
 @Composable
 fun EditorScreen(model: AppModel, project: ProjectState, isSaved: Boolean, presets: List<CanvasPreset>) {
     var choosingCanvas by rememberSaveable { mutableStateOf(false) }
+    var choosingRate by rememberSaveable { mutableStateOf(false) }
     var choosingVideo by rememberSaveable { mutableStateOf(false) }
     val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) model.import(uri)
@@ -92,9 +94,12 @@ fun EditorScreen(model: AppModel, project: ProjectState, isSaved: Boolean, prese
                 ClipTools(model, clip)
             } else {
                 // Without any videos there is nothing to choose between.
-                ProjectTools(project, { if (project.assets.isEmpty()) pickVideo() else choosingVideo = true }) {
-                    choosingCanvas = true
-                }
+                ProjectTools(
+                    project,
+                    onAddVideo = { if (project.assets.isEmpty()) pickVideo() else choosingVideo = true },
+                    onChooseCanvas = { choosingCanvas = true },
+                    onChooseRate = { choosingRate = true },
+                )
             }
         }
     }
@@ -102,10 +107,12 @@ fun EditorScreen(model: AppModel, project: ProjectState, isSaved: Boolean, prese
     val problem = model.problem
     val dismiss = {
         choosingCanvas = false
+        choosingRate = false
         model.clearProblem()
     }
     when {
         choosingCanvas -> CanvasDialog(model, project.canvas, presets, dismiss)
+        choosingRate -> RateDialog(model, project.timebase, dismiss)
         choosingVideo -> VideoDialog(model, project, pickVideo) { choosingVideo = false }
         model.importProgress != null -> ImportDialog(model)
         model.export != null -> ExportDialog(model)
@@ -128,6 +135,24 @@ private fun CanvasDialog(model: AppModel, current: Canvas, presets: List<CanvasP
         },
     ) {
         CanvasPicker(canvas, presets)
+        model.problem?.let { ErrorText(problemText(it)) }
+    }
+}
+
+@Composable
+private fun RateDialog(model: AppModel, current: Timebase, onDismiss: () -> Unit) {
+    var timebase by rememberSaveable { mutableStateOf(current) }
+    ClearProblemOnChange(model, timebase)
+    Dialog(
+        stringResource(R.string.frame_rate_title),
+        onDismiss,
+        actions = {
+            Button(stringResource(R.string.cancel), onDismiss)
+            Button(stringResource(R.string.change_frame_rate), { model.setTimebase(timebase, onDismiss) }, kind = ButtonKind.Main)
+        },
+    ) {
+        Label(stringResource(R.string.change_frame_rate_explanation), style = Type.small)
+        RatePicker(timebase) { timebase = it }
         model.problem?.let { ErrorText(problemText(it)) }
     }
 }
@@ -203,14 +228,14 @@ private fun Tools(content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun ProjectTools(project: ProjectState, onAddVideo: () -> Unit, onChooseCanvas: () -> Unit) {
+private fun ProjectTools(project: ProjectState, onAddVideo: () -> Unit, onChooseCanvas: () -> Unit, onChooseRate: () -> Unit) {
     Button(
         stringResource(R.string.add_video),
         onAddVideo,
         kind = if (project.clips.isEmpty()) ButtonKind.Main else ButtonKind.Normal,
     )
     Button(stringResource(R.string.canvas_button, sizeText(project.canvas)), onChooseCanvas)
-    Label(rateText(project.timebase), style = Type.small)
+    Button(rateText(project.timebase), onChooseRate)
 }
 
 @Composable
