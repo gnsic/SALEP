@@ -429,7 +429,7 @@ class AppModel(private val app: Application, private val savedState: SavedStateH
         pause()
         export = Export.Running(0, state.length)
         // Some phones have only one decoder for large videos.
-        preview?.freeDecoder()
+        preview?.freeDecoders()
         exportJob = attempt {
             var finished: Export? = null
             try {

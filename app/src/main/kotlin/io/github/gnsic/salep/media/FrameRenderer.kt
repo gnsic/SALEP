@@ -2,17 +2,20 @@
 package io.github.gnsic.salep.media
 
 import android.content.Context
+import io.github.gnsic.salep.core.Clip
 import io.github.gnsic.salep.core.NativeCore
+import io.github.gnsic.salep.core.PictureMove
 import io.github.gnsic.salep.core.ProjectState
 import io.github.gnsic.salep.core.SavedProject
+import io.github.gnsic.salep.core.Track
 import java.io.Closeable
 
-/** What a frame of the project looks like. */
+/** What a frame of the project looks like. Of several layers, the last one in this list counts. */
 enum class Shown {
-    PICTURE,
     GAP,
+    PICTURE,
 
-    /** The video file is gone, or its index is. */
+    /** A video or an image is gone, or the index of a video is. */
     MISSING,
 
     /** The phone cannot decode this frame. Showing another one instead would be a lie. */
@@ -22,12 +25,14 @@ enum class Shown {
 /**
  * Draws any frame of a project, exactly.
  *
- * Rust says which picture goes where, [VideoDecoder] fetches it, and [canvas] draws it. Use it
- * on one thread that has an [Egl] context.
+ * Rust says which picture of each layer goes where. [VideoDecoder] and [Stills] fetch them, and
+ * [canvas] draws one over the other. Each is drawn before the next one is fetched, so one decoder is
+ * enough for any number of layers. Use it on one thread that has an [Egl] context.
  */
-class FrameRenderer(context: Context) : Closeable {
+class FrameRenderer(context: Context, mostDecoders: Int = Int.MAX_VALUE) : Closeable {
     private val values = LongArray(NativeCore.VIDEO_VALUES)
-    private val decoders = DecoderHolder(context)
+    private val decoders = DecoderHolder(context, mostDecoders)
+    private val stills = Stills(context)
 
     /** Holds the finished picture. */
     val canvas = CanvasRenderer()
@@ -39,43 +44,102 @@ class FrameRenderer(context: Context) : Closeable {
     var problem: VideoException? = null
         private set
 
-    /** [state] must be a state of [project]. */
-    fun draw(project: SavedProject, state: ProjectState, frame: Long): Shown {
+    /** Whether the last frame had more videos than this phone can decode together. */
+    var isSlow = false
+        private set
+
+    /**
+     * Draws [frame]. [state] must be a state of [project]. With [move], that clip is drawn where fingers
+     * have moved it. This runs for every frame, so nothing in here may make an object.
+     */
+    fun draw(project: SavedProject, state: ProjectState, frame: Long, move: PictureMove? = null): Shown {
         problem = null
-        val status = project.resolveVideo(state.track, frame, values)
+        var shown = Shown.GAP
+        var videos = 0
+        decoders.beginFrame()
+        stills.beginFrame()
         canvas.begin(state.canvas)
-        return when (status) {
-            NativeCore.VIDEO_PICTURE -> drawPicture(project, state)
-            NativeCore.VIDEO_GAP -> Shown.GAP
-            else -> Shown.MISSING
+        // A picture that is being moved may not cover what Rust thinks it does.
+        val first = if (move == null) positionOf(project.lowestVisible(frame), state) else 0
+        for (at in first until state.tracks.size) {
+            val track = state.tracks[at]
+            val status = project.resolveVideo(track.id, frame, values)
+            if (move != null && track.clipAt(frame)?.id == move.clip) use(move)
+            if (status == NativeCore.VIDEO_PICTURE) videos++
+            val layer = drawLayer(project, state, track, status)
+            if (layer > shown) shown = layer
         }
+        isSlow = videos > decoders.most
+        return shown
     }
 
-    private fun drawPicture(project: SavedProject, state: ProjectState): Shown {
-        // An edit may have just put a new video here. It comes with the next state, and this one
-        // has nothing at this frame.
-        val asset = state.asset(values[0]) ?: return Shown.GAP
+    /** An edit may have just removed the layer. Then everything is drawn. */
+    private fun positionOf(track: Long, state: ProjectState): Int {
+        for (at in state.tracks.indices) if (state.tracks[at].id == track) return at
+        return 0
+    }
+
+    private fun use(move: PictureMove) {
+        // The letters get larger with their lines.
+        if (values[5] > 0) values[1] = values[1] * move.rect[2] / values[5]
+        move.rect.copyInto(values, 3)
+    }
+
+    private fun drawLayer(project: SavedProject, state: ProjectState, track: Track, status: Int): Shown {
         try {
-            val decoder = decoders.decoderFor(project, asset)
-            decoder.decode(timeUs = values[2])
-            canvas.draw(
-                decoder.texture, decoder.matrix,
-                x = values[3], y = values[4], width = values[5], height = values[6], rotation = values[7].toInt(),
-            )
+            when (status) {
+                NativeCore.VIDEO_GAP -> return Shown.GAP
+                NativeCore.VIDEO_PICTURE -> if (!drawVideo(project, state, track.id)) return Shown.GAP
+                NativeCore.VIDEO_IMAGE -> {
+                    val asset = state.asset(values[0]) ?: return Shown.GAP
+                    stills.drawImage(canvas, asset, values[3], values[4], values[5], values[6])
+                }
+                NativeCore.VIDEO_TEXT -> {
+                    val text = clip(track, values[0])?.text ?: return Shown.GAP
+                    stills.drawText(canvas, text, values[1], values[3], values[4], values[5], values[6])
+                }
+                else -> return Shown.MISSING
+            }
             return Shown.PICTURE
         } catch (error: VideoException) {
-            // The next try starts with a new decoder.
-            closeDecoder()
+            if (status == NativeCore.VIDEO_PICTURE) decoders.close(track.id)
             problem = error
             return if (error.code == VideoException.UNREADABLE) Shown.MISSING else Shown.FAILED
         }
     }
 
-    /** Frees the phone's decoder. The next frame opens one again. */
-    fun closeDecoder() = decoders.release()
+    /**
+     * Returns false if an edit has just put a new video here. It comes with the next state, and this one
+     * has nothing at this frame.
+     */
+    private fun drawVideo(project: SavedProject, state: ProjectState, layer: Long): Boolean {
+        val asset = state.asset(values[0]) ?: return false
+        var decoder = decoders.decoderFor(project, asset, layer)
+        try {
+            decoder.decode(timeUs = values[2])
+        } catch (error: VideoException) {
+            if (!decoders.makeRoom(error)) throw error
+            decoder = decoders.decoderFor(project, asset, layer)
+            decoder.decode(timeUs = values[2])
+        }
+        canvas.draw(
+            decoder.texture, decoder.matrix,
+            x = values[3], y = values[4], width = values[5], height = values[6], rotation = values[7].toInt(),
+        )
+        return true
+    }
+
+    private fun clip(track: Track, id: Long): Clip? {
+        for (at in track.clips.indices) if (track.clips[at].id == id) return track.clips[at]
+        return null
+    }
+
+    /** Frees the phone's decoders. The next frame opens them again. */
+    fun closeDecoders() = decoders.release()
 
     override fun close() {
         decoders.close()
+        stills.close()
         canvas.close()
     }
 }

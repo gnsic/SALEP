@@ -1,19 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.gnsic.salep.media
 
+import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.PixelFormat
 import android.media.AudioFormat
 import android.media.ImageReader
+import android.net.Uri
 import android.os.Debug
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.SystemClock
 import android.util.Log
+import io.github.gnsic.salep.core.Align
 import io.github.gnsic.salep.core.Canvas
 import io.github.gnsic.salep.core.Command
+import io.github.gnsic.salep.core.Font
 import io.github.gnsic.salep.core.Grip
 import io.github.gnsic.salep.core.ProjectStore
 import io.github.gnsic.salep.core.SavedProject
+import io.github.gnsic.salep.core.Text
 import io.github.gnsic.salep.core.Timebase
 import java.io.File
 import java.nio.ByteBuffer
@@ -328,6 +334,28 @@ class PlaybackTest {
             }
         } finally {
             Debug.stopAllocCounting()
+        }
+    }
+
+    /** Images and texts are made once, and then only drawn. */
+    @Suppress("DEPRECATION")
+    @Test
+    fun imagesAndTextsMakeNoObjects() {
+        val file = File(Fixtures.context.cacheDir, "logo.png")
+        val logo = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.RED) }
+        file.outputStream().use { logo.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        project.importToLayer(ImageFile.read(Fixtures.context, Uri.fromFile(file)).toJson(), null, 0)
+        project.apply(Command.addText(Text("Words", Font.SANS, 100_000, 0xFFFFFF, Align.CENTER), 0))
+        val state = project.state
+        Egl().use {
+            FrameRenderer(Fixtures.context).use { pictures ->
+                for (at in 0L..1L) assertEquals(Shown.PICTURE, pictures.draw(project, state, at))
+                Debug.startAllocCounting()
+                for (at in 2L..51L) pictures.draw(project, state, at)
+                val count = Debug.getThreadAllocCount()
+                Debug.stopAllocCounting()
+                assertEquals("objects in 50 frames", 0, count)
+            }
         }
     }
 

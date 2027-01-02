@@ -6,6 +6,7 @@ import android.opengl.EGLSurface
 import android.os.Handler
 import android.os.HandlerThread
 import android.view.Surface
+import io.github.gnsic.salep.core.PictureMove
 import io.github.gnsic.salep.core.ProjectState
 import io.github.gnsic.salep.core.SalepCoreException
 import io.github.gnsic.salep.core.SavedProject
@@ -19,7 +20,7 @@ import java.io.Closeable
  * is only called when that changes.
  */
 class Preview(private val context: Context, private val onShown: (Shown) -> Unit) : Closeable {
-    private class Request(val project: SavedProject, val state: ProjectState, val frame: Long)
+    private class Request(val project: SavedProject, val state: ProjectState, val frame: Long, val move: PictureMove? = null)
 
     private class Window(val surface: Surface, val width: Int, val height: Int) {
         var egl: EGLSurface? = null
@@ -41,19 +42,25 @@ class Preview(private val context: Context, private val onShown: (Shown) -> Unit
     private var clock: PlaybackClock? = null
     private val followClock = Runnable(::follow)
 
+    /** Whether the last frame had more videos than this phone can decode together. Then it was slow. */
+    @Volatile
+    var isSlow = false
+        private set
+
     /** What was drawn last during playback. Used only on [thread]. */
     private var drawn: ProjectState? = null
     private var drawnFrame = NO_FRAME
     private var drawnShown: Shown? = null
+    private var drawnSlow = false
 
     /** Guards [window], so a surface is never used after Android was told it is free. */
     private val lock = Any()
     private var window: Window? = null
 
-    /** Shows [frame], and stops following the clock. */
-    fun show(project: SavedProject, state: ProjectState, frame: Long) {
+    /** Shows [frame], and stops following the clock. With [move], a clip is where fingers have moved it. */
+    fun show(project: SavedProject, state: ProjectState, frame: Long, move: PictureMove? = null) {
         clock = null
-        request = Request(project, state, frame)
+        request = Request(project, state, frame, move)
         handler.removeCallbacks(drawRequest)
         handler.post(drawRequest)
     }
@@ -78,16 +85,16 @@ class Preview(private val context: Context, private val onShown: (Shown) -> Unit
 
     /**
      * When this returns, the surface is no longer used. The phone has few decoders, so other
-     * apps can have this one until there is a surface again.
+     * apps can have these until there is a surface again.
      */
     fun detach() {
         replaceWindow(null)
-        freeDecoder()
+        freeDecoders()
     }
 
-    /** What is on screen stays there. The next frame opens the decoder again. */
-    fun freeDecoder() {
-        handler.post { if (renderer.isInitialized()) renderer.value.closeDecoder() }
+    /** What is on screen stays there. The next frame opens the decoders again. */
+    fun freeDecoders() {
+        handler.post { if (renderer.isInitialized()) renderer.value.closeDecoders() }
     }
 
     override fun close() {
@@ -123,10 +130,11 @@ class Preview(private val context: Context, private val onShown: (Shown) -> Unit
             if (isNew) {
                 val shown = draw(wanted, frame) ?: return
                 // Otherwise pausing in the meantime could be answered with something older.
-                if (shown != drawnShown || drawnFrame == NO_FRAME) onShown(shown)
+                if (shown != drawnShown || isSlow != drawnSlow || drawnFrame == NO_FRAME) onShown(shown)
                 drawn = wanted.state
                 drawnFrame = frame
                 drawnShown = shown
+                drawnSlow = isSlow
             }
             // Until just after the next frame has started. After the last one there is no hurry.
             val wait = (clock.millisUntil(frame + 1) + 1).coerceIn(if (isNew) 1 else SAME_FRAME_WAIT_MS, LONGEST_WAIT_MS)
@@ -142,10 +150,11 @@ class Preview(private val context: Context, private val onShown: (Shown) -> Unit
     private fun draw(wanted: Request, frame: Long): Shown? {
         egl.value.use(null)
         val shown = try {
-            renderer.value.draw(wanted.project, wanted.state, frame)
+            renderer.value.draw(wanted.project, wanted.state, frame, wanted.move)
         } catch (_: SalepCoreException) {
             return null
         }
+        isSlow = renderer.value.isSlow
         synchronized(lock) {
             window?.let { window ->
                 val target = window.egl ?: egl.value.window(window.surface).also { window.egl = it } ?: return@let

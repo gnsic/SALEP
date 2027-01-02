@@ -11,6 +11,7 @@ import android.net.Uri
 import io.github.gnsic.salep.media.VideoFile.Companion.mime
 import io.github.gnsic.salep.media.VideoFile.Companion.tracks
 import java.io.Closeable
+import java.io.IOException
 import kotlin.math.abs
 
 /**
@@ -251,7 +252,11 @@ class SoundReader(context: Context, uri: Uri) : Closeable {
             // Otherwise the decoder leaves out the start, and every position would be too early.
             wanted.setInteger(ENCODER_DELAY, 0)
             wanted.setInteger(ENCODER_PADDING, 0)
-            val codec = MediaCodec.createByCodecName(name)
+            val codec = try {
+                MediaCodec.createByCodecName(name)
+            } catch (error: IOException) {
+                throw VideoException(VideoException.UNSUPPORTED, "$name does not start", error)
+            }
             try {
                 codec.configure(wanted, null, null, 0)
                 codec.start()
