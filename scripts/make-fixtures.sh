@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Makes the test clips in app/src/androidTest/assets/fixtures. The clips are committed, so
-# only run this to change them. It needs FFmpeg with libx264, libx265 and libaom (made with 6.1.1).
+# only run this to change them. It needs FFmpeg with libx264, libx265, libaom and LAME (made with 6.1.1).
 # The app, the build and CI never use FFmpeg.
 #
 # Every frame shows its own number, on a grid of 8 columns and 5 rows:
@@ -83,6 +83,18 @@ sound() {
 }
 sound audio-late 48000 0 0.25
 sound audio-early 44100 0.25 0
+
+# The same tones without a picture, as music files have them. The loudness of the MP3 changes, and
+# with it the size of its packets, so nobody can guess where a moment is in the file.
+song() {
+  local file=$1 volume=$2
+  shift 2
+  ffmpeg -v error -y -f lavfi \
+    -i "aevalsrc='0.4*sin(2*PI*(200*t+600*t*t))*$volume|0.4*sin(2*PI*(4000*t-500*t*t))*$volume':s=44100:d=2.5" \
+    "$@" -map_metadata -1 -fflags +bitexact -flags:a +bitexact "$out/$file"
+}
+song song.m4a 1 -c:a aac -b:a 64k
+song song.mp3 "(0.02+gt(mod(t\\,0.8)\\,0.4))" -c:a libmp3lame -q:a 6
 
 # 7. HDR: 10-bit HEVC in BT.2020, with each of the two brightness curves that phones record.
 hdr() {

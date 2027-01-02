@@ -123,6 +123,67 @@ class ProjectStoreTest {
         assertEquals(listOf("$first.pts"), indexFiles(project.number))
     }
 
+    private val image = JSONObject()
+        .put("kind", "image").put("uri", "content://test/logo.png").put("name", "logo.png").put("width", 64).put("height", 32)
+    private val sound = JSONObject()
+        .put("kind", "audio").put("uri", "content://test/song.m4a").put("name", "song.m4a")
+        .put("durationUs", 4_000_000).put("audioOriginUs", -21_333)
+
+    /** From the lowest to the highest: sound, video, image, text. */
+    private fun layered(): SavedProject = create().also {
+        it.import(media("a.mp4"), index, 0)
+        it.importToLayer(image, null, 10)
+        it.importToLayer(sound, null, 20)
+        it.apply(Command.addText(Text("Two\nlines 🎬", Font.SERIF, 80_000, 0xFF8000, Align.RIGHT), 30))
+    }
+
+    @Test
+    fun layersAreOnDiskToo() {
+        val project = layered()
+        val (song, main, logo, words) = project.state.tracks
+        assertEquals(
+            listOf(TrackKind.AUDIO, TrackKind.VIDEO, TrackKind.IMAGE, TrackKind.TEXT),
+            project.state.tracks.map { it.kind },
+        )
+        assertEquals("the main layer is the lowest one with video", main.id to main.clips, project.state.track to project.state.clips)
+        assertEquals(listOf(20L, 0L, 10L, 30L), project.state.tracks.map { it.clips.single().start })
+        val text = words.clips.single().text
+        assertEquals(Text("Two\nlines 🎬", Font.SERIF, 80_000, 0xFF8000, Align.RIGHT), text)
+        // Only videos have an index, and nothing is missing without one.
+        assertEquals(listOf("${main.clips.single().asset}.pts"), indexFiles(project.number))
+
+        project.apply(Command.setVolume(song.id, 40))
+        project.apply(Command.setText(words.clips.single().id, text!!.copy(text = "Other", font = Font.CURSIVE)))
+        project.apply(Command.moveTrack(logo.id, up = true))
+        val placement = Placement(fills = false, offsetX = -10_000, offsetY = 20_000, scale = 500_000)
+        project.apply(Command.setPlacement(logo.clips.single().id, placement))
+        val state = project.state
+        assertEquals(listOf(song.id, main.id, words.id, logo.id), state.tracks.map { it.id })
+        assertEquals(40, state.tracks[0].volume)
+        assertEquals("Other" to Font.CURSIVE, state.clip(words.clips.single().id)?.text?.let { it.text to it.font })
+        assertEquals(placement, state.clip(logo.clips.single().id)?.placement)
+        assertEquals(TrackKind.IMAGE, state.trackOf(logo.clips.single().id)?.kind)
+        project.close()
+
+        val opened = reopened(project.number)
+        assertEquals(state.tracks, opened.tracks)
+        assertTrue(opened.assets.all { it.hasIndex })
+    }
+
+    @Test
+    fun aLayerThatWasJustRemovedIsEmpty() {
+        layered().use { project ->
+            val before = project.state
+            val (song, _, logo) = before.tracks
+            project.apply(Command.deleteTrack(logo.id))
+            project.apply(Command.deleteTrack(song.id))
+            // Playback still asks about them until it gets the new state.
+            val out = LongArray(NativeCore.VIDEO_VALUES)
+            assertEquals(NativeCore.VIDEO_GAP, project.resolveVideo(logo.id, 20, out))
+            assertEquals(0, project.resolveAudio(song.id, 20, 21, out))
+        }
+    }
+
     @Test
     fun anEmptyProjectCanChangeItsRateBeforeItsFirstVideo() {
         val project = create()
@@ -174,7 +235,7 @@ class ProjectStoreTest {
 
     @Test
     fun damagedAndNewerProjectsAreListedAndLeftAlone() {
-        val contents = mapOf("damaged" to "{", "newer" to """{"schemaVersion":2}""")
+        val contents = mapOf("damaged" to "{", "newer" to """{"schemaVersion":3}""")
         contents.values.forEach { text ->
             val number = create().also { it.close() }.number
             File(root, "$number/project.json").writeText(text)

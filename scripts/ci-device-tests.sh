@@ -23,9 +23,14 @@ slow='while sleep 0.3; do
 done'
 adb shell "su 0 sh -c '$slow'" > /dev/null 2>&1 &
 slowing=$!
-sleep 5
-# shellcheck disable=SC2016
-nice="$(adb shell 'su 0 cut -d " " -f 19 /proc/$(pidof media.swcodec)/stat' | tr -d '\r')"
+# On a busy emulator it takes a while until the loop above has begun.
+nice=
+for _ in $(seq 30); do
+  # shellcheck disable=SC2016
+  nice="$(adb shell 'su 0 cut -d " " -f 19 /proc/$(pidof media.swcodec)/stat' | tr -d '\r')" || true
+  [ "$nice" = 19 ] && break
+  sleep 2
+done
 [ "$nice" = 19 ] || { echo "The decoder is not slowed down: its priority is '$nice'" >&2; exit 1; }
 
 # A failure is remembered, so that one run shows everything that is wrong.
@@ -38,8 +43,9 @@ if [ "$failed" = 1 ]; then adb logcat -d -b crash -t 100; fi
 
 # Gradle also succeeds when it finds no tests, so check that these really ran.
 for class in core.NativeCoreTest core.ProjectStoreTest \
-  media.VideoEncodersTest media.VideoFileTest media.ExactFrameTest media.PreviewTest \
-  media.IndexSpeedTest media.FilmstripTest media.SoundTest media.PlaybackTest media.ExportTest ui.TimelineTest; do
+  media.VideoEncodersTest media.VideoFileTest media.SoundFileTest media.ExactFrameTest media.LayersTest \
+  media.PreviewTest media.IndexSpeedTest media.FilmstripTest media.SoundTest media.PlaybackTest \
+  media.ExportTest ui.TimelineTest; do
   scripts/require-test.sh "$results" "io.github.gnsic.salep.$class" || failed=1
 done
 

@@ -7,9 +7,9 @@ import io.github.gnsic.salep.core.Canvas
 import java.io.Closeable
 
 /**
- * Draws video pictures onto a canvas-sized framebuffer.
+ * Draws pictures onto a canvas-sized framebuffer, one over the other.
  *
- * This is the only code that draws video, so everything the app shows or exports looks the
+ * This is the only code that draws them, so everything the app shows or exports looks the
  * same. Use it on one thread that has an [Egl] context.
  */
 class CanvasRenderer : Closeable {
@@ -30,7 +30,7 @@ class CanvasRenderer : Closeable {
     }
 
     private val video = Program(VIDEO_FRAGMENT)
-    private val finished = lazy { Program(FINISHED_FRAGMENT) }
+    private val plain = lazy { Program(PLAIN_FRAGMENT) }
     private val names = IntArray(1)
     private var texture = 0
     private var canvas = Canvas(0, 0)
@@ -65,6 +65,23 @@ class CanvasRenderer : Closeable {
         check()
     }
 
+    /**
+     * Draws the texture [picture] of an upright image or text over what is there. Its top row comes
+     * first, and its colours are already multiplied by their transparency.
+     */
+    fun drawStill(picture: Int, x: Long, y: Long, width: Long, height: Long) {
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, picture)
+        val across = canvas.width * UNITS
+        val down = canvas.height * UNITS
+        GLES30.glEnable(GLES30.GL_BLEND)
+        // With GL_SRC_ALPHA, the colours would be multiplied twice, and soft edges would be dark.
+        GLES30.glBlendFunc(GLES30.GL_ONE, GLES30.GL_ONE_MINUS_SRC_ALPHA)
+        plain.value.draw(x / across, y / down, width / across, height / down, TURN_0, TOP_FIRST)
+        GLES30.glDisable(GLES30.GL_BLEND)
+        check()
+    }
+
     /** Copies the finished picture to the current window. */
     fun copyToWindow(width: Int, height: Int) {
         GLES30.glBindFramebuffer(GLES30.GL_READ_FRAMEBUFFER, framebuffer)
@@ -85,7 +102,7 @@ class CanvasRenderer : Closeable {
         GLES30.glViewport(0, 0, canvas.height, canvas.width)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texture)
-        finished.value.draw(0f, 0f, 1f, 1f, TURN_270, WHOLE)
+        plain.value.draw(0f, 0f, 1f, 1f, TURN_270, WHOLE)
         check()
     }
 
@@ -95,7 +112,7 @@ class CanvasRenderer : Closeable {
         names[0] = texture
         GLES30.glDeleteTextures(1, names, 0)
         GLES30.glDeleteProgram(video.id)
-        if (finished.isInitialized()) GLES30.glDeleteProgram(finished.value.id)
+        if (plain.isInitialized()) GLES30.glDeleteProgram(plain.value.id)
     }
 
     private fun resize(canvas: Canvas) {
@@ -150,7 +167,7 @@ class CanvasRenderer : Closeable {
             out vec4 color;
             void main() { color = vec4(texture(picture, at).rgb, 1.0); }"""
 
-        const val FINISHED_FRAGMENT = """#version 300 es
+        const val PLAIN_FRAGMENT = """#version 300 es
             precision highp float;
             uniform sampler2D picture;
             in vec2 at;
@@ -159,6 +176,9 @@ class CanvasRenderer : Closeable {
 
         /** No crop. */
         val WHOLE = floatArrayOf(1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f)
+
+        /** For a picture whose first row is the highest one. OpenGL expects the lowest. */
+        val TOP_FIRST = floatArrayOf(1f, 0f, 0f, 0f, 0f, -1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 1f, 0f, 1f)
 
         // Each line is one column: what x adds, what y adds, and where (0, 0) goes.
         val TURN_0 = floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f)

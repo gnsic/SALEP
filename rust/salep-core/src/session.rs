@@ -9,13 +9,18 @@ use serde::{Deserialize, Serialize};
 use crate::command::Command;
 use crate::error::Error;
 use crate::model::{
-    Asset, AssetId, Canvas, ClipId, NewAsset, Project, Rotation, Track, TrackId, TrackKind,
+    Asset, AssetId, AssetKind, Canvas, ClipId, NewMedia, Project, Rotation, Track, TrackId,
+    TrackKind,
 };
+use crate::placement::{self, Placement, Rect};
 use crate::resolve::{self, AudioSegment, Thumbnail, VideoFrame};
 use crate::snap::{self, Grip, Span};
 use crate::time::{Frame, Timebase, check_frame, narrow};
 
-const SCHEMA_VERSION: u32 = 1;
+/// The format of v0.1.0: one video track and nothing else.
+const FIRST_SCHEMA: u32 = 1;
+/// Adds layers. It is only written for projects that use them.
+const LAYERS_SCHEMA: u32 = 2;
 const UNDO_STEPS: usize = 200;
 
 /// The project file. The order of the fields is the order in the file.
@@ -84,11 +89,7 @@ pub struct Session {
 impl Session {
     /// Starts a new project with one empty video track.
     pub fn create(name: &str, timebase: Timebase, canvas: Canvas) -> Result<Self, Error> {
-        let track = Track {
-            id: TrackId(1),
-            kind: TrackKind::Video,
-            clips: Vec::new(),
-        };
+        let track = Track::new(TrackId(1), TrackKind::Video);
         let project = Project {
             name: name.trim().to_owned(),
             timebase,
@@ -102,7 +103,7 @@ impl Session {
     /// Opens a project file. Its timestamp tables have to be attached afterwards.
     pub fn open(json: &[u8]) -> Result<Self, Error> {
         let SchemaVersion { schema_version } = serde_json::from_slice(json)?;
-        if schema_version != SCHEMA_VERSION {
+        if !(FIRST_SCHEMA..=LAYERS_SCHEMA).contains(&schema_version) {
             return Err(Error::UnsupportedSchema(schema_version));
         }
         let file: ProjectFile = serde_json::from_slice(json)?;
@@ -130,7 +131,11 @@ impl Session {
 
     fn file(&self) -> ProjectFile {
         ProjectFile {
-            schema_version: SCHEMA_VERSION,
+            schema_version: if self.current.has_layers() {
+                LAYERS_SCHEMA
+            } else {
+                FIRST_SCHEMA
+            },
             name: self.current.name.clone(),
             timebase: self.timebase(),
             canvas: self.current.canvas,
@@ -154,7 +159,7 @@ impl Session {
             Ok(Media {
                 asset: asset.id,
                 length: asset.check(self.timebase())?,
-                has_index: self.indexes.contains_key(&asset.id),
+                has_index: asset.kind != AssetKind::Video || self.indexes.contains_key(&asset.id),
                 width,
                 height,
             })
@@ -229,53 +234,67 @@ impl Session {
     }
 
     /// Imports media. `timestamps` are the video timestamps exactly as the file has them,
-    /// in any order.
+    /// in any order. Images and sound have none.
     ///
     /// With `place`, a clip of it also goes where [`Session::place`] says for that track and
     /// frame. Both are one undo step.
     pub fn add_asset(
         &mut self,
-        new: NewAsset,
+        new: impl Into<NewMedia>,
         timestamps: Vec<i64>,
         place: Option<(TrackId, Frame)>,
     ) -> Result<AssetId, Error> {
-        let (origin_us, table) = normalise(timestamps)?;
-        let id = AssetId(self.next_id);
-        let asset = Asset {
-            id,
-            uri: new.uri,
-            name: new.name,
-            origin_us,
-            duration_us: new.duration_us,
-            frame_count: count(&table),
-            audio_origin_us: new.audio_origin_us,
-            width: new.width,
-            height: new.height,
-            rotation: Rotation::try_from(new.rotation)?,
-        };
-        if table.last().is_some_and(|last| *last >= asset.duration_us) {
-            return Err(Error::InvalidAsset("a frame starts after its end"));
-        }
-        let (mut project, mut next_id) = (self.current.clone(), self.next_id + 1);
-        let asset = Arc::new(asset);
-        project.assets.push(asset.clone());
-        if let Some((track, frame)) = place {
+        self.import(new.into(), timestamps, |project, asset| {
+            let Some((track, frame)) = place else {
+                return Ok(None);
+            };
             let Span {
                 start,
                 length,
                 source_in,
-            } = snap::place(project.track(track)?, &asset, self.timebase(), frame)?;
-            let command = Command::InsertClip {
+            } = snap::place(project.track(track)?, asset, project.timebase, frame)?;
+            Ok(Some(Command::InsertClip {
                 track,
-                asset: id,
+                asset: asset.id,
                 start,
                 length,
                 source_in,
-            };
+            }))
+        })
+    }
+
+    /// Imports media like [`Session::add_asset`] and does [`Command::AddToLayer`] with it, in one
+    /// undo step.
+    pub fn add_to_layer(
+        &mut self,
+        new: impl Into<NewMedia>,
+        timestamps: Vec<i64>,
+        start: Frame,
+    ) -> Result<AssetId, Error> {
+        self.import(new.into(), timestamps, |_, asset| {
+            let asset = asset.id;
+            Ok(Some(Command::AddToLayer { asset, start }))
+        })
+    }
+
+    fn import(
+        &mut self,
+        new: NewMedia,
+        timestamps: Vec<i64>,
+        then: impl FnOnce(&Project, &Asset) -> Result<Option<Command>, Error>,
+    ) -> Result<AssetId, Error> {
+        let id = AssetId(self.next_id);
+        let (asset, table) = new_asset(id, new, timestamps)?;
+        let (mut project, mut next_id) = (self.current.clone(), self.next_id + 1);
+        let asset = Arc::new(asset);
+        project.assets.push(asset.clone());
+        if let Some(command) = then(&project, &asset)? {
             command.run(&mut project, &mut next_id)?;
         }
         self.commit(project, next_id)?;
-        self.indexes.insert(id, table);
+        if let Some(table) = table {
+            self.indexes.insert(id, table);
+        }
         Ok(id)
     }
 
@@ -304,9 +323,10 @@ impl Session {
         self.commit(project, next_id)
     }
 
-    /// Checks a new state and makes it current. A state that is no different is not an
+    /// Removes empty layers from a new state, checks it and makes it current. A state that is no different is not an
     /// undo step.
-    fn commit(&mut self, project: Project, next_id: u64) -> Result<(), Error> {
+    fn commit(&mut self, mut project: Project, next_id: u64) -> Result<(), Error> {
+        project.remove_empty_layers();
         project.check(next_id)?;
         if project == self.current {
             return Ok(());
@@ -411,6 +431,41 @@ impl Session {
         resolve::video(&self.current, self.timebase(), index, track, frame)
     }
 
+    /// The lowest track that has to be drawn at a frame. A video that covers the whole canvas
+    /// hides everything below it. This does not allocate.
+    pub fn lowest_visible(&self, frame: Frame) -> Result<TrackId, Error> {
+        let index = |id| self.indexes.get(&id).map(Vec::as_slice);
+        resolve::lowest_visible(&self.current, self.timebase(), index, frame)
+    }
+
+    /// Where the picture of a clip goes when fingers move and zoom it, and its rectangle there.
+    ///
+    /// `dx` and `dy` are in 1/256 canvas pixels, and `zoom` is in millionths. Within `threshold`,
+    /// in 1/256 pixels too, it snaps to the middle and the edges of the canvas. Its centre stays
+    /// on the canvas, so it can't get lost.
+    pub fn move_picture(
+        &self,
+        clip: ClipId,
+        dx: i64,
+        dy: i64,
+        zoom: i64,
+        threshold: i64,
+    ) -> Result<(Placement, Rect), Error> {
+        let (track, clip) = self.current.clip(clip)?;
+        if !track.kind.is_picture() {
+            return Err(Error::WrongLayer(track.id));
+        }
+        let size = resolve::stored_size(&self.current, clip)?;
+        placement::move_by(
+            self.current.canvas,
+            size,
+            &clip.placement,
+            (dx, dy),
+            zoom,
+            threshold,
+        )
+    }
+
     /// Replaces `out` with what a track plays from `start` up to but not including `end`.
     pub fn resolve_audio(
         &self,
@@ -420,6 +475,73 @@ impl Session {
         out: &mut Vec<AudioSegment>,
     ) -> Result<(), Error> {
         resolve::audio(&self.current, self.timebase(), track, start, end, out)
+    }
+}
+
+/// The asset for new media, and its timestamp table if it is a video.
+fn new_asset(
+    id: AssetId,
+    new: NewMedia,
+    timestamps: Vec<i64>,
+) -> Result<(Asset, Option<Vec<i64>>), Error> {
+    let still = Asset {
+        id,
+        kind: AssetKind::Image,
+        uri: String::new(),
+        name: String::new(),
+        origin_us: 0,
+        duration_us: 0,
+        frame_count: 0,
+        audio_origin_us: None,
+        width: 0,
+        height: 0,
+        rotation: Rotation::None,
+    };
+    if !matches!(new, NewMedia::Video(_)) && !timestamps.is_empty() {
+        return Err(Error::InvalidTimestamps("only a video has them"));
+    }
+    match new {
+        NewMedia::Video(new) => {
+            let (origin_us, table) = normalise(timestamps)?;
+            let asset = Asset {
+                id,
+                kind: AssetKind::Video,
+                uri: new.uri,
+                name: new.name,
+                origin_us,
+                duration_us: new.duration_us,
+                frame_count: count(&table),
+                audio_origin_us: new.audio_origin_us,
+                width: new.width,
+                height: new.height,
+                rotation: Rotation::try_from(new.rotation)?,
+            };
+            if table.last().is_some_and(|last| *last >= asset.duration_us) {
+                return Err(Error::InvalidAsset("a frame starts after its end"));
+            }
+            Ok((asset, Some(table)))
+        }
+        NewMedia::Image(new) => {
+            let asset = Asset {
+                uri: new.uri,
+                name: new.name,
+                width: new.width,
+                height: new.height,
+                ..still
+            };
+            Ok((asset, None))
+        }
+        NewMedia::Audio(new) => {
+            let asset = Asset {
+                kind: AssetKind::Audio,
+                uri: new.uri,
+                name: new.name,
+                duration_us: new.duration_us,
+                audio_origin_us: Some(new.audio_origin_us),
+                ..still
+            };
+            Ok((asset, None))
+        }
     }
 }
 

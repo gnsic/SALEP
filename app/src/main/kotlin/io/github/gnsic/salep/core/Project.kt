@@ -8,6 +8,50 @@ import org.json.JSONObject
 /** The size of the finished picture, in pixels. */
 data class Canvas(val width: Int, val height: Int)
 
+/** What a layer holds. [code] is its name in Rust. */
+enum class TrackKind(internal val code: String) {
+    VIDEO("video"),
+    IMAGE("image"),
+    AUDIO("audio"),
+    TEXT("text"),
+    ;
+
+    /** Whether the volume of the layer matters. */
+    val hasSound: Boolean get() = this == VIDEO || this == AUDIO
+}
+
+/** A layer: clips of one kind, from first to last. [volume] is in percent. */
+data class Track(val id: Long, val kind: TrackKind, val volume: Int, val clips: List<Clip>) {
+    fun clipAt(frame: Long): Clip? = clips.firstOrNull { frame in it.start until it.end }
+}
+
+/** The fonts that every phone has. [code] is the name in Rust. */
+enum class Font(internal val code: String) {
+    SANS("sans"),
+    BOLD("bold"),
+    SERIF("serif"),
+    MONO("mono"),
+    CONDENSED("condensed"),
+    CURSIVE("cursive"),
+}
+
+/** Where the lines of a text begin or end. [code] is the name in Rust. */
+enum class Align(internal val code: String) { LEFT("left"), CENTER("center"), RIGHT("right") }
+
+/** What a text clip says. [size] is in millionths of the canvas's shorter side, and [color] is RGB. */
+data class Text(val text: String, val font: Font, val size: Int, val color: Int, val align: Align)
+
+/** Where a picture goes. Offsets are in millionths of the canvas, and [scale] in millionths. */
+data class Placement(val fills: Boolean, val offsetX: Int, val offsetY: Int, val scale: Int) {
+    companion object {
+        /** In the middle of the canvas, as large as fits, or so large that it covers all of it. */
+        fun middle(fills: Boolean) = Placement(fills, 0, 0, 1_000_000)
+    }
+}
+
+/** Where fingers move the picture of a [clip]. [rect] is its left, top, width and height in 1/256 pixels. */
+class PictureMove(val clip: Long, val placement: Placement, val rect: LongArray)
+
 /**
  * Imported media. Without its index, [hasIndex] is false and nothing can be shown from it.
  *
@@ -16,6 +60,8 @@ data class Canvas(val width: Int, val height: Int)
  */
 data class Asset(
     val id: Long,
+    /** The layers it can be on. */
+    val kind: TrackKind,
     val uri: String,
     val name: String,
     val hasIndex: Boolean,
@@ -24,15 +70,21 @@ data class Asset(
     val rotation: Int,
 )
 
-/** Part of an asset on the timeline. [sourceIn] is how many frames of it are skipped first. */
+/**
+ * Part of an asset on the timeline, or a [text], which has no asset. [sourceIn] is how many frames of
+ * the asset are skipped first.
+ */
 data class Clip(
     val id: Long,
     val asset: Long,
     val start: Long,
     val length: Long,
     val sourceIn: Long,
-    val fills: Boolean,
+    val placement: Placement,
+    val text: Text? = null,
 ) {
+    val fills: Boolean get() = placement.fills
+
     /** The first frame after it. */
     val end: Long get() = start + length
 }
@@ -72,17 +124,28 @@ data class ProjectState(
     val undoChangesRate: Boolean,
     val redoChangesRate: Boolean,
     val assets: List<Asset>,
-    /** The ID of the video track, and its clips from first to last. */
-    val track: Long,
-    val clips: List<Clip>,
+    /** The layers, lowest first. Sound is below all pictures. */
+    val tracks: List<Track>,
 ) {
+    /** The lowest layer with video. "Add video" works on this one. */
+    val main: Track = tracks.first { it.kind == TrackKind.VIDEO }
+    val track: Long get() = main.id
+    val clips: List<Clip> get() = main.clips
+
     /** Playback calls this for every frame, so it makes no iterator. */
     fun asset(id: Long): Asset? {
         for (at in assets.indices) if (assets[at].id == id) return assets[at]
         return null
     }
 
-    fun clipAt(frame: Long): Clip? = clips.firstOrNull { frame in it.start until it.end }
+    /** The clip of the main layer at [frame]. */
+    fun clipAt(frame: Long): Clip? = main.clipAt(frame)
+
+    /** The layer that [clip] is on. */
+    fun trackOf(clip: Long?): Track? = tracks.firstOrNull { track -> track.clips.any { it.id == clip } }
+
+    /** A clip on any layer. */
+    fun clip(id: Long?): Clip? = trackOf(id)?.clips?.first { it.id == id }
 
     internal companion object {
         fun parse(json: ByteArray): ProjectState {
@@ -91,7 +154,6 @@ data class ProjectState(
             val canvas = project.getJSONObject("canvas")
             val rate = project.getJSONObject("timebase").let { it.getInt("num") to it.getInt("den") }
             val media = state.getJSONArray("media").objects().associateBy { it.getLong("asset") }
-            val track = project.getJSONArray("tracks").getJSONObject(0)
             return ProjectState(
                 name = project.getString("name"),
                 canvas = Canvas(canvas.getInt("width"), canvas.getInt("height")),
@@ -106,22 +168,39 @@ data class ProjectState(
                     val id = it.getLong("id")
                     val more = media.getValue(id)
                     Asset(
-                        id, it.getString("uri"), it.getString("name"), more.getBoolean("hasIndex"),
+                        id, kind(it.optString("kind", TrackKind.VIDEO.code)), it.getString("uri"), it.getString("name"), more.getBoolean("hasIndex"),
                         more.getInt("width"), more.getInt("height"), it.getInt("rotation"),
                     )
                 },
-                track = track.getLong("id"),
-                clips = track.getJSONArray("clips").objects().map(::clip),
+                tracks = project.getJSONArray("tracks").objects().map {
+                    Track(
+                        it.getLong("id"), kind(it.getString("kind")), it.optInt("volume", 100),
+                        it.getJSONArray("clips").objects().map(::clip),
+                    )
+                },
             )
         }
 
+        private fun kind(code: String) = TrackKind.entries.first { it.code == code }
+
         private fun clip(json: JSONObject) = Clip(
             id = json.getLong("id"),
-            asset = json.getLong("asset"),
+            asset = json.optLong("asset"),
             start = json.getLong("start"),
             length = json.getLong("length"),
             sourceIn = json.getLong("sourceIn"),
-            fills = json.getJSONObject("placement").getString("mode") == Command.FILL,
+            placement = json.getJSONObject("placement").let {
+                Placement(it.getString("mode") == Command.FILL, it.getInt("offsetX"), it.getInt("offsetY"), it.getInt("scale"))
+            },
+            text = json.optJSONObject("text")?.let(::text),
+        )
+
+        private fun text(json: JSONObject) = Text(
+            text = json.getString("text"),
+            font = json.getString("font").let { code -> Font.entries.first { it.code == code } },
+            size = json.getInt("size"),
+            color = json.getInt("color"),
+            align = json.getString("align").let { code -> Align.entries.first { it.code == code } },
         )
 
         private fun JSONArray.objects(): List<JSONObject> = (0 until length()).map(::getJSONObject)
@@ -140,11 +219,33 @@ object Command {
     fun rename(name: String): JSONObject = JSONObject().put("type", "rename").put("name", name)
 
     /** Shows the whole picture in the middle of the canvas, or covers the canvas with it. */
-    fun setPlacement(clip: Long, fills: Boolean): JSONObject = onClip("setPlacement", clip)
-        .put(
-            "placement",
-            JSONObject().put("mode", if (fills) FILL else FIT).put("offsetX", 0).put("offsetY", 0).put("scale", 1_000_000),
-        )
+    fun setPlacement(clip: Long, fills: Boolean): JSONObject = setPlacement(clip, Placement.middle(fills))
+
+    fun setPlacement(clip: Long, placement: Placement): JSONObject = onClip("setPlacement", clip).put(
+        "placement",
+        JSONObject()
+            .put("mode", if (placement.fills) FILL else FIT)
+            .put("offsetX", placement.offsetX)
+            .put("offsetY", placement.offsetY)
+            .put("scale", placement.scale),
+    )
+
+    /** Adds all of an asset at [start], on the highest layer that is free there or on a new one. */
+    fun addToLayer(asset: Long, start: Long): JSONObject =
+        JSONObject().put("type", "addToLayer").put("asset", asset).put("start", start)
+
+    fun addText(text: Text, start: Long): JSONObject =
+        JSONObject().put("type", "addText").put("text", json(text)).put("start", start)
+
+    fun setText(clip: Long, text: Text): JSONObject = onClip("setText", clip).put("text", json(text))
+
+    /** Swaps a layer with the next one. Pictures and sound stay apart. */
+    fun moveTrack(track: Long, up: Boolean): JSONObject = onTrack("moveTrack", track).put("up", up)
+
+    /** Removes a layer with all its clips. */
+    fun deleteTrack(track: Long): JSONObject = onTrack("deleteTrack", track)
+
+    fun setVolume(track: Long, percent: Int): JSONObject = onTrack("setVolume", track).put("volume", percent)
 
     fun insertClip(track: Long, asset: Long, start: Long, length: Long, sourceIn: Long): JSONObject = JSONObject()
         .put("type", "insertClip")
@@ -166,6 +267,15 @@ object Command {
     /** Removes a clip. With [closeGap], later clips move up to take its place. */
     fun delete(clip: Long, closeGap: Boolean): JSONObject = onClip(if (closeGap) "rippleDelete" else "deleteClip", clip)
 
+    private fun json(text: Text) = JSONObject()
+        .put("text", text.text)
+        .put("font", text.font.code)
+        .put("size", text.size)
+        .put("color", text.color)
+        .put("align", text.align.code)
+
+    private fun onTrack(type: String, track: Long) = JSONObject().put("type", type).put("track", track)
+
     private fun onClip(type: String, clip: Long) = JSONObject().put("type", type).put("clip", clip)
 
     private const val FIT = "fit"
@@ -181,9 +291,12 @@ class Project private constructor(private val handle: Long) : Closeable {
     fun apply(command: JSONObject): ProjectState =
         ProjectState.parse(NativeCore.apply(handle, command.toString().encodeToByteArray()))
 
-    /** Adds media, and a clip of it where [insert] would put one. Returns the asset's ID. */
-    fun import(media: JSONObject, index: FrameIndex, track: Long, frame: Long): Long =
-        NativeCore.assetAdd(handle, media.toString().encodeToByteArray(), index.times, track, frame)
+    /**
+     * Adds media, and a clip of it where [insert] would put one, or on any layer with [NativeCore.LAYER].
+     * Only a video has an [index]. Returns the asset's ID.
+     */
+    fun import(media: JSONObject, index: FrameIndex?, track: Long, frame: Long): Long =
+        NativeCore.assetAdd(handle, media.toString().encodeToByteArray(), index?.times ?: NO_TIMES, track, frame)
 
     /**
      * Adds a clip of an asset. If [frame] is in a gap, it starts there and stops at the next clip.
@@ -197,13 +310,29 @@ class Project private constructor(private val handle: Long) : Closeable {
 
     fun attachIndex(asset: Long, index: FrameIndex) = NativeCore.assetAttachIndex(handle, asset, index.times)
 
-    /** Fills [out] and returns one of the `VIDEO_` values of [NativeCore]. */
-    fun resolveVideo(track: Long, frame: Long, out: LongArray): Int =
+    /**
+     * Fills [out] and returns one of the `VIDEO_` values of [NativeCore]. A layer that an edit has just
+     * removed is empty: playback asks about it until it gets the new state.
+     */
+    fun resolveVideo(track: Long, frame: Long, out: LongArray): Int = try {
         NativeCore.resolveVideo(handle, track, frame, out)
+    } catch (error: SalepCoreException) {
+        if (error.code != REMOVED) throw error
+        NativeCore.VIDEO_GAP
+    }
 
-    /** Fills [out] with the sound between two frames, and returns the number of segments. */
-    fun resolveAudio(track: Long, start: Long, end: Long, out: LongArray): Int =
+    /**
+     * Fills [out] with the sound between two frames, and returns the number of segments. A layer that
+     * an edit has just removed is silent.
+     */
+    fun resolveAudio(track: Long, start: Long, end: Long, out: LongArray): Int = try {
         NativeCore.resolveAudio(handle, track, start, end, out)
+    } catch (error: SalepCoreException) {
+        if (error.code != REMOVED) throw error
+        0
+    }
+
+    fun lowestVisible(frame: Long): Long = NativeCore.lowestVisible(handle, frame)
 
     fun sampleAt(frame: Long): Long = NativeCore.sampleAt(handle, frame)
 
@@ -218,6 +347,17 @@ class Project private constructor(private val handle: Long) : Closeable {
         val span = LongArray(NativeCore.SPAN_VALUES)
         val to = NativeCore.drag(handle, clip.id, grip.code, frame, playhead, threshold, span)
         return Landing(to, clip.copy(start = span[0], length = span[1], sourceIn = span[2]))
+    }
+
+    /**
+     * Where the picture of [clip] goes when fingers move it by [dx] and [dy] and make it [zoom] millionths
+     * as large. Distances are in 1/256 canvas pixels.
+     */
+    fun movePicture(clip: Clip, dx: Long, dy: Long, zoom: Long, threshold: Long): PictureMove {
+        val out = LongArray(NativeCore.PICTURE_VALUES)
+        NativeCore.movePicture(handle, clip.id, dx, dy, zoom, threshold, out)
+        val placement = Placement(clip.fills, out[0].toInt(), out[1].toInt(), out[2].toInt())
+        return PictureMove(clip.id, placement, out.copyOfRange(3, out.size))
     }
 
     /**
@@ -253,6 +393,11 @@ class Project private constructor(private val handle: Long) : Closeable {
     override fun close() = NativeCore.projectClose(handle)
 
     companion object {
+        private val NO_TIMES = LongArray(0)
+
+        /** What Rust says about a layer that is not there. */
+        private const val REMOVED = "unknownTrack"
+
         fun create(name: String, timebase: Timebase, canvas: Canvas): Project =
             Project(NativeCore.projectCreate(name, timebase.num, timebase.den, canvas.width, canvas.height))
 

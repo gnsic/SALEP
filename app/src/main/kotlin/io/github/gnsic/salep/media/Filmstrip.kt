@@ -62,6 +62,9 @@ class Filmstrip(private val context: Context, private val onReady: () -> Unit) :
     @Volatile
     private var wanted: Wanted? = null
 
+    @Volatile
+    private var isPaused = false
+
     /** The picture of source frame [sourceFrame], or null if it is not there yet. */
     fun picture(asset: Long, sourceFrame: Long, height: Int): ImageBitmap? = pictures[Key(asset, sourceFrame, height)]
 
@@ -77,6 +80,17 @@ class Filmstrip(private val context: Context, private val onReady: () -> Unit) :
         handler.post(nextPicture)
     }
 
+    /** Makes nothing and frees the decoder until [resume]. An export may need it. */
+    fun pause() {
+        isPaused = true
+        handler.post(freeDecoder)
+    }
+
+    fun resume() {
+        isPaused = false
+        handler.post(nextPicture)
+    }
+
     override fun close() {
         wanted = null
         handler.post {
@@ -86,7 +100,7 @@ class Filmstrip(private val context: Context, private val onReady: () -> Unit) :
     }
 
     private fun makeNext() {
-        val list = wanted ?: return
+        val list = wanted?.takeIf { !isPaused } ?: return
         handler.removeCallbacks(freeDecoder)
         val request = list.requests.firstOrNull { it.key !in list.failed && pictures[it.key] == null }
         if (request == null) {

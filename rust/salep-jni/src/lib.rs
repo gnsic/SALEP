@@ -15,15 +15,18 @@ use jni::objects::{JByteArray, JLongArray, JObject, JString};
 use jni::sys::{jint, jlong};
 use jni::{Env, EnvUnowned};
 use salep_core::{
-    AssetId, Canvas, ClipId, Command, Error, Grip, NewAsset, Session, Span, Timebase, TrackId,
-    VideoFrame,
+    AssetId, Canvas, ClipId, Command, Error, Grip, NewMedia, Rect, Session, Span, Timebase,
+    TrackId, VideoFrame,
 };
 
 /// These match the constants in `NativeCore.kt`.
 const NONE: jlong = -1;
+const LAYER: jlong = -2;
 const VIDEO_GAP: jint = 0;
 const VIDEO_PICTURE: jint = 1;
 const VIDEO_MISSING: jint = 2;
+const VIDEO_IMAGE: jint = 3;
+const VIDEO_TEXT: jint = 4;
 const VIDEO_VALUES: usize = 9;
 const AUDIO_VALUES: usize = 4;
 const GRIP_CLIP: jint = 0;
@@ -31,6 +34,7 @@ const GRIP_START: jint = 1;
 const GRIP_END: jint = 2;
 const SPAN_VALUES: usize = 3;
 const THUMBNAIL_VALUES: usize = 4;
+const PICTURE_VALUES: usize = 7;
 
 /// Kotlin has no unsigned types here, so a negative ID is one that does not exist.
 fn id(value: jlong) -> u64 {
@@ -164,11 +168,15 @@ pub extern "system" fn Java_io_github_gnsic_salep_core_NativeCore_assetAdd<'loca
     frame: jlong,
 ) -> jlong {
     call(&mut env, |env| {
-        let meta = NewAsset::from_json(&env.convert_byte_array(&meta_json)?)?;
+        let meta = NewMedia::from_json(&env.convert_byte_array(&meta_json)?)?;
         let timestamps = longs(env, &timestamps_us)?;
-        let place = optional(track).map(|track| (TrackId(id(track)), frame));
         let asset = registry::with(project, |open| {
-            Ok(open.session.add_asset(meta, timestamps, place)?)
+            Ok(if track == LAYER {
+                open.session.add_to_layer(meta, timestamps, frame)?
+            } else {
+                let place = optional(track).map(|track| (TrackId(id(track)), frame));
+                open.session.add_asset(meta, timestamps, place)?
+            })
         })?;
         from_id(asset.0)
     })
@@ -404,10 +412,83 @@ pub extern "system" fn Java_io_github_gnsic_salep_core_NativeCore_resolveVideo<'
                     output_us,
                 ],
             ),
+            VideoFrame::Image {
+                asset,
+                rect:
+                    Rect {
+                        x,
+                        y,
+                        width,
+                        height,
+                    },
+                output_us,
+            } => (
+                VIDEO_IMAGE,
+                [from_id(asset.0)?, 0, 0, x, y, width, height, 0, output_us],
+            ),
+            VideoFrame::Text {
+                clip,
+                size,
+                rect:
+                    Rect {
+                        x,
+                        y,
+                        width,
+                        height,
+                    },
+                output_us,
+            } => (
+                VIDEO_TEXT,
+                [from_id(clip.0)?, size, 0, x, y, width, height, 0, output_us],
+            ),
         };
         fill(env, &out, &values)?;
         Ok(status)
     })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_gnsic_salep_core_NativeCore_lowestVisible<'local>(
+    mut env: EnvUnowned<'local>,
+    _this: JObject<'local>,
+    project: jlong,
+    frame: jlong,
+) -> jlong {
+    call(&mut env, |_| {
+        let track = registry::with(project, |open| Ok(open.session.lowest_visible(frame)?))?;
+        from_id(track.0)
+    })
+}
+
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)] // The Kotlin declaration decides the arguments.
+pub extern "system" fn Java_io_github_gnsic_salep_core_NativeCore_movePicture<'local>(
+    mut env: EnvUnowned<'local>,
+    _this: JObject<'local>,
+    project: jlong,
+    clip: jlong,
+    dx: jlong,
+    dy: jlong,
+    zoom: jlong,
+    threshold: jlong,
+    out: JLongArray<'local>,
+) {
+    call(&mut env, |env| {
+        let (placement, rect) = registry::with(project, |open| {
+            let clip = ClipId(id(clip));
+            Ok(open.session.move_picture(clip, dx, dy, zoom, threshold)?)
+        })?;
+        let values: [jlong; PICTURE_VALUES] = [
+            placement.offset_x.into(),
+            placement.offset_y.into(),
+            placement.scale.into(),
+            rect.x,
+            rect.y,
+            rect.width,
+            rect.height,
+        ];
+        fill(env, &out, &values)
+    });
 }
 
 #[unsafe(no_mangle)]

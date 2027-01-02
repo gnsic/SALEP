@@ -6,8 +6,11 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::error::Error;
-use crate::model::{AssetId, Canvas, Clip, ClipId, Project, Track, TrackId};
+use crate::model::{
+    AssetId, Canvas, Clip, ClipId, Project, Track, TrackId, TrackKind, still_length,
+};
 use crate::placement::Placement;
+use crate::text::Text;
 use crate::time::{Frame, Timebase, check_frame};
 
 /// One edit. Importing media is separate, because it also needs a timestamp table.
@@ -48,6 +51,19 @@ pub enum Command {
     SetTimebase { num: u32, den: u32 },
     /// Changes where a clip's picture goes.
     SetPlacement { clip: ClipId, placement: Placement },
+    /// Places all of an asset on the highest layer that is free there, or on a new one. An
+    /// image takes 5 seconds. A video never goes on the lowest layer for video.
+    AddToLayer { asset: AssetId, start: Frame },
+    /// Places a text for 5 seconds, on a layer chosen like in [`Self::AddToLayer`].
+    AddText { text: Text, start: Frame },
+    /// Changes what a text says and how it looks.
+    SetText { clip: ClipId, text: Text },
+    /// Swaps a layer with the next one above or below. Pictures stay above sound.
+    MoveTrack { track: TrackId, up: bool },
+    /// Removes a layer and its clips. The last one for video stays, but empty.
+    DeleteTrack { track: TrackId },
+    /// Changes how loud a layer is, in percent.
+    SetVolume { track: TrackId, volume: u32 },
 }
 
 impl Command {
@@ -79,6 +95,7 @@ impl Command {
                     source_in,
                     hold: 0,
                     placement: Placement::default(),
+                    text: None,
                 };
                 insert_checked(track, clip)
             }
@@ -88,10 +105,11 @@ impl Command {
             }
             Self::TrimStart { clip, to } => {
                 check_frame(to)?;
+                let is_timed = project.clip(clip)?.0.kind.is_timed();
                 edit(project, clip, |c| {
                     let by = to - c.start;
                     c.start = to;
-                    c.source_in += by;
+                    c.source_in += if is_timed { by } else { 0 };
                     c.length -= by;
                 })
             }
@@ -101,6 +119,7 @@ impl Command {
             }
             Self::Split { clip, at } => {
                 let (track, position) = find(project, clip)?;
+                let is_timed = track.kind.is_timed();
                 let first = track
                     .clips
                     .get_mut(position)
@@ -113,7 +132,7 @@ impl Command {
                     id: ClipId(*next_id),
                     start: at,
                     length: first.length - by,
-                    source_in: first.source_in + by,
+                    source_in: first.source_in + if is_timed { by } else { 0 },
                     ..first.clone()
                 };
                 *next_id += 1;
@@ -143,8 +162,108 @@ impl Command {
             }
             Self::SetTimebase { num, den } => set_timebase(project, Timebase::new(num, den)?),
             Self::SetPlacement { clip, placement } => {
+                let track = project.clip(clip)?.0;
+                if !track.kind.is_picture() {
+                    return Err(Error::WrongLayer(track.id));
+                }
                 edit(project, clip, |c| c.placement = placement)
             }
+            Self::AddToLayer { asset, start } => {
+                let asset = project.asset(asset)?;
+                let (id, kind) = (asset.id, asset.kind.track_kind());
+                let length = asset.new_length(project.timebase)?;
+                add_to_layer(project, next_id, kind, (id, None), start, length)
+            }
+            Self::AddText { ref text, start } => {
+                let length = still_length(project.timebase);
+                let what = (AssetId::NONE, Some(text.clone()));
+                add_to_layer(project, next_id, TrackKind::Text, what, start, length)
+            }
+            Self::SetText { clip, ref text } => {
+                let track = project.clip(clip)?.0;
+                if track.kind != TrackKind::Text {
+                    return Err(Error::WrongLayer(track.id));
+                }
+                edit(project, clip, |c| c.text = Some(text.clone()))
+            }
+            Self::MoveTrack { track, up } => {
+                move_track(project, track, up);
+                project.track(track).map(|_| ())
+            }
+            Self::DeleteTrack { track } => {
+                // An empty layer goes away with the next commit, unless it has to stay.
+                let track = track_mut(project, track)?;
+                *track = Track::new(track.id, track.kind);
+                Ok(())
+            }
+            Self::SetVolume { track, volume } => {
+                track_mut(project, track)?.volume = volume;
+                Ok(())
+            }
+        }
+    }
+}
+
+/// Section 4.1: puts a new clip on the highest layer of its kind that is free there, or on a
+/// new layer on top. New layers for sound go below all others.
+fn add_to_layer(
+    project: &mut Project,
+    next_id: &mut u64,
+    kind: TrackKind,
+    (asset, text): (AssetId, Option<Text>),
+    start: Frame,
+    length: Frame,
+) -> Result<(), Error> {
+    check_frame(start)?;
+    let mut new_id = || {
+        let id = *next_id;
+        *next_id += 1;
+        id
+    };
+    let main = project.lowest_video();
+    let free =
+        |t: &&Arc<Track>| t.kind == kind && Some(t.id) != main && t.is_free(start, start + length);
+    let track = if let Some(track) = project.tracks.iter().rev().find(free) {
+        track.id
+    } else {
+        let id = TrackId(new_id());
+        let position = if kind.is_picture() {
+            project.tracks.len()
+        } else {
+            0
+        };
+        let track = Arc::new(Track::new(id, kind));
+        project.tracks.insert(position, track);
+        id
+    };
+    let clip = Clip {
+        id: ClipId(new_id()),
+        asset,
+        start,
+        length,
+        source_in: 0,
+        hold: 0,
+        placement: Placement::default(),
+        text,
+    };
+    insert_checked(track_mut(project, track)?, clip)
+}
+
+/// Swaps a layer with its neighbour, if that is also a picture or also sound.
+fn move_track(project: &mut Project, track: TrackId, up: bool) {
+    let tracks = &mut project.tracks;
+    let from = tracks.iter().position(|t| t.id == track);
+    let to = from.and_then(|n| {
+        if up {
+            n.checked_add(1)
+        } else {
+            n.checked_sub(1)
+        }
+    });
+    if let (Some(from), Some(to)) = (from, to) {
+        let kind = |n: usize| tracks.get(n).map(|t| t.kind.is_picture());
+        if kind(from) == kind(to) {
+            tracks.swap(from, to);
         }
     }
 }
@@ -156,7 +275,12 @@ fn set_timebase(project: &mut Project, new: Timebase) -> Result<(), Error> {
     }
     // Clips that were in order still are, and only touch where they did before.
     for track in &mut project.tracks {
-        for clip in &mut Arc::make_mut(track).clips {
+        let track = Arc::make_mut(track);
+        for clip in &mut track.clips {
+            if !track.kind.is_timed() {
+                clip.change_still_rate(old, new)?;
+                continue;
+            }
             let asset = project.assets.iter().find(|a| a.id == clip.asset);
             let usable = asset.ok_or(Error::UnknownAsset(clip.asset))?.check(new)?;
             clip.change_rate(old, new, usable)?;

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.gnsic.salep.media
 
+import android.net.Uri
 import android.util.Log
 import io.github.gnsic.salep.core.Canvas
 import io.github.gnsic.salep.core.Command
@@ -194,6 +195,86 @@ class SoundTest {
         check("the second half", before.copyOfRange(cut, cut + end - landed), after.copyOfRange(landed, end))
     }
 
+    /** Adds a sound file on a layer, and returns the ID of the layer. */
+    private fun importSound(uri: Uri, frame: Long): Long {
+        val before = project.state.tracks.map { it.id }
+        project.importToLayer(SoundFile.read(Fixtures.context, uri).toJson(), null, frame)
+        return project.state.tracks.map { it.id }.first { it !in before }
+    }
+
+    private fun noise(seed: Int, samples: Int, loudest: Int) =
+        Random(seed).let { random -> ShortArray(samples * 2) { random.nextInt(-loudest, loudest).toShort() } }
+
+    @Test
+    fun aSoundFileIsHeardExactlyAsItIs() {
+        val noise = noise(1, 24_000, 32_767)
+        importSound(Fixtures.wav("noise.wav", noise), 10)
+        val heard = whole()
+        val start = project.sampleAt(10).toInt() * 2
+        assertTrue("silent before", heard.copyOf(start).all { it.toInt() == 0 })
+        assertArrayEquals(noise, heard.copyOfRange(start, start + noise.size).also { check(heard.size >= start + noise.size) })
+    }
+
+    @Test
+    fun layersAreMixed() {
+        val (first, second) = noise(1, 48_000, 30_000) to noise(2, 24_000, 30_000)
+        val low = importSound(Fixtures.wav("first.wav", first), 0)
+        importSound(Fixtures.wav("second.wav", second), 10)
+        project.apply(Command.setVolume(low, 50))
+        val start = project.sampleAt(10).toInt() * 2
+        val expected = ShortArray(first.size) { at ->
+            val other = second.getOrElse(at - start) { 0 }
+            Math.floorDiv(first[at] * 50 + other * 100 + 50, 100).coerceIn(-32_768, 32_767).toShort()
+        }
+        assertArrayEquals(expected, whole().copyOf(expected.size))
+    }
+
+    /** Each layer has its own decoder, so they do not jump back and forth in the file. */
+    @Test
+    fun theSameFileCanBeOnTwoLayers() {
+        val uri = Fixtures.file("song.m4a")
+        val first = importSound(uri, 0)
+        val second = importSound(uri, 10)
+        fun alone(silent: Long): ShortArray {
+            project.apply(Command.setVolume(silent, 0))
+            return whole().also { project.undo() }
+        }
+        val (a, b) = alone(second) to alone(first)
+        assertTrue(a.any { it.toInt() != 0 } && b.any { it.toInt() != 0 })
+        val sum = ShortArray(a.size) { (a[it] + b[it]).coerceIn(-32_768, 32_767).toShort() }
+        assertArrayEquals(sum, whole())
+    }
+
+    @Test
+    fun asManyLayersAsPossibleAreHeard() {
+        val uri = Fixtures.file("song.m4a")
+        repeat(15) { importSound(uri, 0) }
+        assertEquals(16, project.state.tracks.size)
+        render(sound, 0..10L)
+        assertFalse("every layer has a decoder", sound.isMissingSound)
+    }
+
+    /** The song starts with its first tone, without what AAC adds in front. */
+    @Test
+    fun aSongStartsAtOnce() {
+        importSound(Fixtures.file("song.m4a"), 0)
+        val delay = delayOf(whole(), 0.0)
+        assertTrue("$delay samples", abs(delay) <= 1)
+    }
+
+    /** Android guesses where a moment is in an MP3 file, and here it guesses wrong. */
+    @Test
+    fun startingInTheMiddleOfAnMp3SoundsTheSame() {
+        importSound(Fixtures.file("song.mp3"), 0)
+        val whole = whole()
+        for (first in listOf(50L, 20L, 33L, 7L, 41L)) {
+            val from = (project.sampleAt(first) * 2).toInt()
+            // Half a second has both a loud and a quiet part.
+            val part = render(sound, first..first + 14)
+            check("from frame $first", whole.copyOfRange(from, from + part.size), part)
+        }
+    }
+
     @Test
     fun clipsWithoutSoundAreSilent() {
         import("cfr")
@@ -210,5 +291,15 @@ class SoundTest {
         Fixtures.uri("audio-late")
         sound.retry()
         assertTrue("it is heard again", render(sound, all).any { it.toInt() != 0 })
+    }
+
+    /** It has no picture that could say so. */
+    @Test
+    fun aSoundFileThatIsGoneIsReported() {
+        val uri = Fixtures.file("song.m4a")
+        importSound(uri, 0)
+        File(uri.path!!).delete()
+        assertTrue(render(sound, all).all { it.toInt() == 0 })
+        assertTrue(sound.isMissingSound)
     }
 }

@@ -13,6 +13,7 @@ import android.os.Handler
 import android.view.Surface
 import io.github.gnsic.salep.core.FrameIndex
 import java.io.Closeable
+import java.io.IOException
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 
@@ -89,6 +90,9 @@ class VideoDecoder(context: Context, uri: Uri, private val index: FrameIndex, ev
     }
 
     override fun close() {
+        // The picture may still have to be drawn, and its memory goes away with the decoder. The layer
+        // could then be black.
+        GLES30.glFinish()
         codec.release()
         releaseTexture()
     }
@@ -230,7 +234,12 @@ class VideoDecoder(context: Context, uri: Uri, private val index: FrameIndex, ev
                 wanted.setInteger(MediaFormat.KEY_ALLOW_FRAME_DROP, 0)
                 if (isHdr) wanted.setInteger(MediaFormat.KEY_COLOR_TRANSFER_REQUEST, SDR)
             }
-            val codec = MediaCodec.createByCodecName(decoder)
+            val codec = try {
+                MediaCodec.createByCodecName(decoder)
+            } catch (error: IOException) {
+                // This also happens when other decoders need all of the memory.
+                throw VideoException(VideoException.UNSUPPORTED, "$decoder does not start", error)
+            }
             try {
                 codec.configure(wanted, surface, null, 0)
                 codec.start()

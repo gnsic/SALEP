@@ -2,7 +2,7 @@
 
 A precise, offline video editor for Android, written in Rust and Kotlin. It requests no permissions and contains no telemetry.
 
-**Status:** v0.1.0 is being prepared. [`release-notes/v0.1.0.md`](release-notes/v0.1.0.md) says what it can do.
+**Status:** v0.1.0 was released on 2 January 2027. [`release-notes/v0.1.0.md`](release-notes/v0.1.0.md) says what it can do. Layers for video, images, sound and text come with the next version.
 
 - [`ARCHITECTURE.md`](ARCHITECTURE.md): design and roadmap
 - [`CLAUDE.md`](CLAUDE.md): build commands and contribution rules

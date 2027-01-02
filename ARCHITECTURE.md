@@ -2,7 +2,7 @@
 
 SALEP is a precise, offline Android video editor. Rust owns every editing decision. Kotlin owns the screen and the media hardware.
 
-**Status:** milestone M7 (release preparation). v0.1.0 is not released yet.
+**Status:** v0.1.0 was released on 2 January 2027. Layers (sections 3 to 6) are new since then and belong to v0.2.
 
 | Fixed decision | Value |
 |---|---|
@@ -36,8 +36,10 @@ Dependencies point one way: `ui` → `media` → `core` → `salep-jni` → `sal
 | Where can a clip go? Where does a drag snap, and where does it have to stop? | Rust |
 | Which source frame does each thumbnail show? How far apart are the ruler's marks? | Rust |
 | Which source frame appears at project frame *n*, and where on the canvas? | Rust |
+| Which layers can be seen? Where does a picture go that fingers move? | Rust |
 | Which audio samples play between two frames? | Rust |
-| How is that frame decoded, drawn, played or encoded? | Kotlin |
+| How is that frame decoded, drawn, mixed, played or encoded? | Kotlin |
+| How do the letters of a text look, and where does a line end? | Kotlin |
 | How many screen pixels wide is a frame at this zoom? | Kotlin |
 
 `salep-core` depends only on `serde` and `serde_json`, plus `proptest` for tests. It has no Android or JNI code, so all editing logic is tested with plain `cargo test`.
@@ -149,6 +151,8 @@ It is calculated exactly, in `i128` with `div_euclid`, and from the absolute fra
 
 **Refused:** a rate at which a clip would have no frame left, or an asset would have no usable length. A clip never disappears silently.
 
+Images and texts have no source time, so only their two edges are converted.
+
 The app moves the playhead with the same formula, so it stays on its cut.
 
 ## 3. Canvas
@@ -163,7 +167,11 @@ Each clip stores its placement relative to the canvas:
 
 Offsets reach at most ten canvases away.
 
-Changing the canvas edits one field and no clips, so timing is untouched, every clip re-fits itself, and undo restores the previous size exactly. v0.1.0 exposes Fit and Fill; offset and scale controls arrive in v0.2.
+Changing the canvas edits one field and no clips, so timing is untouched, every clip re-fits itself, and undo restores the previous size exactly.
+
+**Moving a picture:** one finger on the preview moves the picture of the selected clip, and two also change its size. Kotlin measures the fingers in 1/256 canvas pixels, and `movePicture` answers with a placement and a rectangle. A picture that comes near the middle or an edge of the canvas jumps to it. The preview shows exactly that rectangle, and the command is sent once, when the last finger lifts.
+
+**Layers:** the pictures of all layers are drawn over each other, the lowest first. Only a video clip that can be shown and covers the whole canvas hides what is below it. Images and texts can be transparent, so they never hide anything.
 
 ### 3.1 Rotated video
 
@@ -233,7 +241,24 @@ Preview, filmstrip and export all use this path. M3 tests it with clips tagged 0
 - IDs are unique and come from `nextId`, never from random values.
 - `nextId` **does not go back on undo**. Otherwise a new asset could reuse an undone asset's ID and show its cached thumbnails.
 
-The model supports several tracks. v0.1.0 creates one.
+**Layers**
+
+A track is a layer. `tracks` lists them from the lowest to the highest, and sound is below all pictures. There are at most 16.
+
+| `kind` | Its clips | Picture | Sound |
+|---|---|---|---|
+| `video` | Part of a video | Yes | Yes |
+| `image` | An image, for any length | Yes | No |
+| `text` | Words, for any length | Yes | No |
+| `audio` | Part of a sound file | No | Yes |
+
+- A layer holds clips of one kind. Two videos overlap by being on two layers.
+- `volume` is in percent, from 0 to 200, for the whole layer.
+- An image asset has a size, but no times. A sound asset has times, but no size. Neither has a timestamp table.
+- A text clip has no asset, and a `text`: 1 to 500 characters, `font`, `size` in millionths of the canvas's shorter side, `color` as RGB, and `align`.
+- A layer that loses its last clip goes away. Only the last video layer stays, because "Add video" needs one.
+
+The lowest video layer is the **main layer**.
 
 ### 4.1 Commands
 
@@ -250,6 +275,11 @@ The model supports several tracks. v0.1.0 creates one.
 | `setCanvas` | Changes width and height |
 | `setTimebase` | Changes the frame rate, and moves every cut to its nearest frame (section 2.6) |
 | `setPlacement` | Changes one clip's placement |
+| `addToLayer` | Puts all of an asset on a layer above the main one, or on one for sound. Images are 5 seconds long. |
+| `addText`, `setText` | Adds a text of 5 seconds, or changes what one says |
+| `moveTrack` | Swaps a layer with the next one. Pictures stay above sound. |
+| `deleteTrack` | Removes a layer with its clips |
+| `setVolume` | Changes how loud a layer is |
 
 - A command applies fully, or returns a typed error and changes nothing. Overlaps are errors; SALEP never overwrites a clip silently.
 - A command that would change nothing succeeds, but adds no undo step.
@@ -287,6 +317,8 @@ So the clip on the screen is always where it will be, and the command on release
 
 **New clips** use the gap at the playhead: they start at the playhead and stop at the next clip. If there is no gap there, all of the media goes after the last clip. Nothing that is already there moves.
 
+**New layers:** `addToLayer` and `addText` use the highest layer of the same kind that is free from the playhead on for the whole clip. If there is none, a new layer goes on top of all others, or below all others for sound. They never use the main layer.
+
 ### 4.4 Files
 
 ```
@@ -300,6 +332,7 @@ files/projects/<n>/index/<asset>.pts timestamps and keyframes as read from the m
 - If a save fails, for example because the phone is full, the edit stays in memory, the editor says it isn't saved and offers to save again. Leaving asks first.
 - Deleting renames the folder to `<n>.deleted` first, so an interrupted delete is finished the next time the list is read.
 - A project that is damaged or was made by a newer version stays in the list with the reason, and its file is not touched.
+- **Two versions:** the fields for layers are written only if they are used. A project without them still has `schemaVersion` 1 and the same bytes as in v0.1.0, which can open it. Any other project has 2, so v0.1.0 says that a newer version made it.
 - Older `schemaVersion` values are migrated in Rust. A newer one is refused and the file is left untouched.
 - Source media is referenced, never copied or modified.
 - Cloud backup is off (`allowBackup` and `dataExtractionRules`), so projects are never uploaded. Moving directly to a new phone still copies them. Uninstalling the app deletes them.
@@ -315,7 +348,7 @@ One Kotlin object, `io.github.gnsic.salep.core.NativeCore`, declares every `exte
 | `projectOpen(json)` | Project handle |
 | `projectSerialize(handle)` | Project file bytes |
 | `projectClose(handle)` | Nothing |
-| `assetAdd(handle, metaJson, timestampsUs, track, frame)` | New asset ID; the table is kept until the project closes. Unless `track` is `NONE`, a clip of it also goes where `place` says, as one undo step. Timestamps are passed exactly as the file has them, in any order; Rust sorts and shifts them. |
+| `assetAdd(handle, metaJson, timestampsUs, track, frame)` | New asset ID; the table is kept until the project closes. Unless `track` is `NONE`, a clip of it also goes where `place` says, as one undo step. With `LAYER` (-2), it goes where `addToLayer` puts one. Images and sounds have no timestamps. Timestamps are passed exactly as the file has them, in any order; Rust sorts and shifts them. |
 | `assetAttachIndex(handle, assetId, timestampsUs)` | Nothing; used once per asset after opening, never after undo or redo |
 | `apply(handle, commandJson)` | New state |
 | `undo(handle)`, `redo(handle)` | New state |
@@ -325,6 +358,8 @@ One Kotlin object, `io.github.gnsic.salep.core.NativeCore`, declares every `exte
 | `place(handle, track, asset, frame, out)` | Nothing; fills `out` with where a new clip goes (section 4.3) |
 | `filmstrip(handle, asset, start, length, sourceIn, from, to, atLeast, out)` | Thumbnail count; fills `out` if it is large enough for all of them (section 6) |
 | `rulerStep(handle, atLeast)` | The smallest round distance between ruler marks that is at least `atLeast` frames: a whole fraction of a second, or a usual number of seconds, minutes or hours |
+| `lowestVisible(handle, frame)` | The lowest layer that can be seen (section 3), or `NONE`. Drawing starts there. |
+| `movePicture(handle, clip, dx, dy, zoom, threshold, out)` | Nothing; fills `out` with the placement and the rectangle of a picture that fingers have moved (section 3) |
 | `resolveVideo(handle, track, frame, out)` | Status; fills `out` |
 | `resolveAudio(handle, track, startFrame, endFrame, out)` | Segment count; fills `out` if it is large enough for all of them |
 | `sampleAt(handle, frame)` | The first audio sample of a frame (section 2.3) |
@@ -337,7 +372,7 @@ All JSON crosses as UTF-8 bytes, because JNI strings store emoji differently.
 **State** is JSON: the project plus its length in frames, a revision number, whether undo and redo are available and whether they change the frame rate, and, for each asset, its usable length, its upright size and whether its timestamp table is attached. A command looks like `{"type":"split","clip":3,"at":120}`.
 
 **Per-frame calls** fill a reused `LongArray`, so playback allocates nothing:
-- `resolveVideo`: asset ID, source frame index, source timestamp in the file, x, y, width and height in 1/256 canvas pixels, rotation, and output timestamp. The rectangle is for the upright picture (section 3.1). The status says whether the frame is a picture, a gap or missing media.
+- `resolveVideo`: asset ID, source frame index, source timestamp in the file, x, y, width and height in 1/256 canvas pixels, rotation, and output timestamp. The rectangle is for the upright picture (section 3.1). The status says whether the frame is a picture of a video, an image, a text, a gap or missing media. An image has no source frame. For a text, the first two numbers are the clip ID and the height of the letters in 1/256 canvas pixels.
 - `resolveAudio`: for each segment, asset ID, timeline sample, source sample and sample count. The source sample counts from the start of the audio track, with the audio/video offset already applied (section 2.5). It can be negative, which means silence.
 
 **Calls while a finger moves** return numbers in the same way:
@@ -359,23 +394,33 @@ All JSON crosses as UTF-8 bytes, because JNI strings store emoji differently.
 - **Which keyframe:** the index lists every keyframe, because Android's own search can return one *after* the target. A keyframe is *open* when frames shown before it are stored after it. HEVC decoders can start there. For H.264, Android's own decoder then loses and damages later frames, so decoding starts at the last keyframe that is not open.
 - **HDR:** on Android 12 and later the decoder is asked to convert HDR to normal colours, and says whether it will. If not, the app warns after the import. If the phone has no decoder at all, the import is refused.
 - **Render:** `MediaCodec` decodes to a `SurfaceTexture`, and OpenGL ES 3.0 draws it onto a canvas-sized framebuffer. Preview and export share this renderer, so they match.
+- **Layers:** `FrameRenderer` clears the canvas once and draws every visible layer, the lowest first. Each one is drawn right after it was decoded. The worst result of all layers counts, so an export stops if any of them can't be shown.
+- **Too few decoders:** each layer keeps its own decoder. Phones don't say how many they have, so if one can't be opened, or Android takes one away, `DecoderHolder` closes the others, tries once more and remembers the lower number. The layers then take turns. A decoder waits until OpenGL has drawn its picture before it closes, because the memory of the picture goes with it. Every picture stays exact, and a test compares one decoder with many, pixel by pixel. It is slower: the preview leaves out pictures and says why, and an export takes longer. No layer is dropped and no quality is lowered.
+- **Images:** `ImageDecoder` reads them upright, in sRGB and at most 4,096 pixels wide or high. OpenGL makes smaller copies, so a large photo doesn't flicker.
+- **Texts:** Android's `StaticLayout` writes them into a bitmap as large as they are on the canvas, with the fonts of the phone. So a text can look a little different on another phone. Lines are always worked out at one size and then scaled, so changing the size of a picture moves no word to another line.
+- **Transparency:** Android multiplies the colours of images and texts by their transparency. They are blended with `GL_ONE, GL_ONE_MINUS_SRC_ALPHA`. `GL_SRC_ALPHA` would multiply twice and make soft edges dark. Video is never blended.
+- **Kept pictures:** images and texts are kept as textures, up to 256 MB. Drawing one again makes no object. What the current frame needs is never removed.
 - **Filmstrip:** thumbnails are cached in memory by asset, source frame and height. The spacing between them is the smallest power of two of frames that fits a thumbnail, down to one per frame at full zoom. Visible thumbnails decode first, and requests that scroll off screen are cancelled, even halfway through decoding. Each one shows exactly its source frame, with the same decoder and renderer as the preview. Until it is ready, its place stays grey.
 - **Where thumbnails are:** they are counted from the start of the media, not of the clip. Moving, trimming or splitting a clip therefore reuses them, and zooming out keeps every other one. Only the first can be in between: it shows the clip's first frame, never one that was trimmed away.
-- **Decoders:** phones have few, so the filmstrip frees its own after two seconds without work.
+- **Decoders:** phones have few, so the filmstrip frees its own after two seconds without work, and at once for an export.
+- **Rows:** each layer is a row, the highest first, with the main layer and sound at the bottom. About three are visible, and the others scroll. `TimelineRows` works out where they are. With one layer, the timeline looks as it did in v0.1.0.
 - **Timeline:** the playhead stays in the middle and the clips move under it, so zooming always stays on the current frame. When the frame rate changes, clips keep their width on the screen. `TimelineView` turns pixels into frames and back, and nothing else does. A drag from the side of the screen edits; it is never Android's gesture for going back.
-- **Audio:** `SoundReader` decodes a source with `MediaCodec` and turns it into 48 kHz stereo with a small built-in resampler. `SoundRenderer` asks Rust which samples a frame needs and fills the rest with silence. Playback and export share it.
+- **Audio:** `SoundReader` decodes a source with `MediaCodec` and turns it into 48 kHz stereo with a small built-in resampler. `SoundRenderer` asks Rust which samples of each layer a frame needs, and the rest is silent. Playback and export share it.
+- **Mixing:** `Mixer` adds the layers as whole numbers, each with its volume, and rounds and limits only the sum. One sound at 100% comes out bit for bit. Two loud sounds can reach the limit. An automatic limiter would depend on where playback started, so the volume is the cure.
+- **Sound sources:** every layer has its own decoder for each file, so the same file on two layers doesn't jump back and forth. One that is heard now is never closed.
+- **Sound files:** `SoundFile` reads the time of every packet, because some files name a wrong length. In MP3 files, Android guesses where a moment is and then names the wrong time. `SoundReader` therefore counts the packets from the start, without decoding them.
 - **Sound positions:** they count from the first stored sample, so the decoder is told not to cut off the encoder's lead-in. Each resampled value depends only on its position, never on where reading started. Going on reads on without a seek. After a jump, decoding starts 0.2 seconds early, because a decoder's first samples are not the real ones.
 - **Invented noise:** AAC files can leave out noise above a few kHz, and the decoder makes up its own. Decoding from the start gives the same noise every time; decoding after a jump gives the right samples with other noise. Export therefore has to use a new `SoundRenderer`.
 - **Playback:** `AudioTrack` is the clock. It says which sample is heard, and Rust says which frame that is. `Preview` draws that frame, goes on decoding without seeking, and leaves out frames that come too late. If the sound runs dry, time stands still, so sound and picture never drift apart. `AudioTrack` holds half a second of sound, enough to open the next video while this one is heard.
 - **Editing during playback:** playback goes on with the new clips. Up to half a second of the old sound is still heard; after a split it is the same sound. Scrolling, dragging, stepping and seeking pause it, because a finger and the sound cannot both say where the playhead is. Changing the frame rate pauses too, also by undo or redo, because playback counts frames.
 - **No garbage:** SALEP's own code makes no object for a frame. Android's `MediaCodec` makes a few small ones for each buffer, which an app cannot prevent. Android 17 also makes one for every task that is posted to a thread, and the preview posts one per frame.
 - **Good manners:** playback pauses when the app is left, a call comes in, another app plays, or headphones are pulled out. None of this needs a permission.
-- **Export:** H.264 and AAC in MP4, written straight to the file you choose. It uses the same renderer classes as the preview, but with a new `SoundRenderer`, because a used one would add other noise. **Export never drops a frame**; it waits for each one, and checks that the encoder gives back every picture with the time that Rust gave it. If a frame can't be shown, the export stops and the playhead goes there. It opens every video before it starts, so a missing one is not noticed only at the end.
+- **Export:** H.264 and AAC in MP4, written straight to the file you choose. It uses the same renderer classes as the preview, but with a new `SoundRenderer`, because a used one would add other noise. **Export never drops a frame**; it waits for each one, and checks that the encoder gives back every picture with the time that Rust gave it. If a frame can't be shown, the export stops and the playhead goes there. It opens the files of all layers before it starts, so a missing one is not noticed only at the end.
 - **Portrait:** some encoders accept only landscape sizes, such as 1920×1088 at most. Export then encodes the picture on its side and marks the file as rotated with `MediaMuxer.setOrientationHint`, so it plays upright. The encoder of the Android 10 emulator is one of these, so CI tests both ways.
 - **Sound delay:** AAC encoders put silence in front of the sound: 2,048 samples (43 ms) for Android's own, and other encoders may differ. So each export first sends a few clicks through the phone's encoder and measures how late they are. A file could say how much to skip, but Android's muxer can't write that and Android 10 ignores it. Instead, a little more silence makes the delay a whole number of AAC blocks, and export leaves those blocks out. Sound is then right to the sample in every player. The price: the first 21 ms fade in, because a decoder needs the block before it.
 - **Colours:** files use BT.709. Before Android 13, Android's own encoder always used BT.601 and ignored what it was asked for, so its files are labelled BT.601. `ExportTest` compares the stored pixels with that label, without OpenGL: the emulators' OpenGL takes every video for BT.601, which can hide a wrong label.
 - **File times:** a file counts time in units, and Android's choice of 90,000 per second doesn't fit every frame rate. Its muxer then evens out the frame lengths, which adds up: after an hour at 59.94 fps the picture would be 0.7 seconds early. Export therefore chooses units that make every frame a whole number of them, such as 1,001 of 60,000. Times in the file are then right to 1 µs at any length.
-- **Whole files only:** Android 10 doesn't notice when the phone is too full to write. After every export, the app therefore checks that the file has everything that it says it has. A cancelled or failed export is removed. If the app is closed during one, its next start removes the rest. An older file can be replaced, unless it is a video of the project.
+- **Whole files only:** Android 10 doesn't notice when the phone is too full to write. After every export, the app therefore checks that the file has everything that it says it has. A cancelled or failed export is removed. If the app is closed during one, its next start removes the rest. An older file can be replaced, unless the project uses it.
 - **While exporting:** the screen stays on, nothing can be edited, and the window says not to leave the app. Only its button cancels; a touch beside it does nothing.
 
 ## 7. Privacy and size
@@ -389,23 +434,24 @@ All JSON crosses as UTF-8 bytes, because JNI strings store emoji differently.
 | Layer | How | Where |
 |---|---|---|
 | Time, model, commands, undo | Unit and property tests, including the section 2 guarantees | `cargo test` |
+| Layers | `layers.rs` edits several layers at random and checks every rule, undo and redo, and that a file without layers stays as it was. `LayersTest` reads pixels: order, transparency and soft edges, upright photos, texts, and the same picture with one decoder as with many. | `cargo test` and CI emulator |
 | Bridge, desktop | `NativeCoreTest` calls every function in a desktop build of `salep-jni` | Local and CI |
 | Bridge, Android | The same test file, on Android | CI emulator |
 | Autosave | `ProjectStoreTest` stops a save halfway, makes one fail, and opens damaged files | CI emulator |
 | Minified release build | The `smoke` build type is the release build compiled for `x86_64`. `smoke-test.py` uses it like a person: it creates, edits, undoes, renames and deletes a project, and kills the app right after an edit, an undo, a rename and a delete to check that nothing is lost. It also makes Rust refuse a size, because shrinking can break JNI names and exceptions, and measures every touch target. | CI emulator |
 | Decode accuracy | `ExactFrameTest` reads the number that every frame of a test clip shows, in order, backwards and in random jumps. It also jumps around the end of each clip. CI gives Android's decoders the lowest priority, so that a picture shown too early is caught. `PreviewTest` reads it from a window while the canvas and the window change. The smoke test reads it from the screen after importing with the system's file picker. | CI emulator |
-| Export accuracy | `ExportTest` exports projects with cuts, gaps and several frame rates, imports the files again, and reads the number of every frame. It also checks ten minutes of frame times, portrait pictures, colours, and that clicks are at the same sample as in the preview. Files of cancelled and failed exports, and replaced ones, are checked too. The smoke test exports with the system's file picker, cancels, kills the app halfway, and imports a finished file. | CI emulator |
+| Export accuracy | `ExportTest` exports projects with cuts, gaps and several frame rates, imports the files again, and reads the number of every frame. It also checks ten minutes of frame times, portrait pictures, colours, and that clicks are at the same sample as in the preview. One project has all four kinds of layers: its file has to show the same frame of both videos, the same colours and the same sound. Files of cancelled and failed exports, and replaced ones, are checked too. The smoke test exports with the system's file picker, cancels, kills the app halfway, and imports a finished file. | CI emulator |
 | Filmstrip | `FilmstripTest` reads the number in every thumbnail, and checks their order, the cache, and that nothing is made that has left the screen. | CI emulator |
-| Timeline | `TimelineTest` puts one or two real fingers on the real screen. It reads the result from the project file, checks that each drag is one undo step, and reads frame numbers from the filmstrip at single-frame zoom. The smoke test makes the same edits in the minified build. | CI emulator |
-| Sound | `ResamplerTest` and `PcmTest` check pitch, timing, noise and every sample format on the desktop. `SoundTest` decodes the test clips, whose tones differ at every moment: it checks where they are to one sample, that splits change no bit, that gaps are silent, and that starting anywhere gives the same sound. | Local and CI emulator |
+| Timeline | `TimelineTest` puts one or two real fingers on the real screen. It reads the result from the project file, checks that each drag is one undo step, and reads frame numbers from the filmstrip at single-frame zoom. It also adds, orders and deletes layers, and moves a picture on the preview. `TimelineRowsTest` checks the rows on the desktop. The smoke test makes the same edits in the minified build. | CI emulator |
+| Sound | `ResamplerTest` and `PcmTest` check pitch, timing, noise and every sample format on the desktop. `SoundTest` decodes the test clips, whose tones differ at every moment: it checks where they are to one sample, that splits change no bit, that gaps are silent, and that starting anywhere gives the same sound. `MixerTest` and sounds made of random numbers check every sample of a mix. `SoundFileTest` checks imports. | Local and CI emulator |
 | Playback | `PlaybackTest` reads the number in every picture that reaches a window, and compares it with what is heard then, across cuts and a gap. It also edits, starts and stops as fast as possible while playing, and counts objects. `TimelineTest` plays, splits, scrolls and leaves the app on the real screen. | CI emulator |
 | Import | `VideoFileTest` compares times, sizes and the sound's start with FFmpeg's. `IndexSpeedTest` prints how long reading takes. | CI emulator |
 | APK contents | `scripts/verify-apk.sh` | Local and CI |
 | Real hardware | Manual check on an arm64 phone before each release | You |
 
-Test clips cover constant and variable frame rates, B-frames, open groups in H.264 and HEVC, all four rotations, HDR, and audio that starts before and after the video. `make-fixtures.sh` made them with FFmpeg; they are committed, take under 300 KB, and nothing else uses FFmpeg. Tests read the number from decoded frames, and again from re-decoded exports, so an off-by-one frame fails the build.
+Test clips cover constant and variable frame rates, B-frames, open groups in H.264 and HEVC, all four rotations, HDR, audio that starts before and after the video, and sound without a video as M4A and MP3. `make-fixtures.sh` made them with FFmpeg; they are committed, take under 300 KB, and nothing else uses FFmpeg. Tests read the number from decoded frames, and again from re-decoded exports, so an off-by-one frame fails the build.
 
-**What emulators cannot show:** how late sound is on a real loudspeaker or Bluetooth headphones, and whether a phone keeps up with 4K. the emulator draws the bytes of 10-bit pictures as if they were colours, and none of its decoders converts HDR. So CI checks 10-bit clips only for exact times, and reads frame numbers from an 8-bit HDR clip. Whether 10-bit HDR looks right is part of the check on a real phone.
+**What emulators cannot show:** how late sound is on a real loudspeaker or Bluetooth headphones, and whether a phone keeps up with 4K or with several videos at once. The emulator draws the bytes of 10-bit pictures as if they were colours, and none of its decoders converts HDR. So CI checks 10-bit clips only for exact times, and reads frame numbers from an 8-bit HDR clip. Whether 10-bit HDR looks right is part of the check on a real phone.
 
 `verify-apk.sh` checks that `lib/<abi>/libsalep_jni.so` exists for exactly the expected ABIs, is built for the right CPU, exports a symbol for every Kotlin `external`, supports 16 KB memory pages, that the APK has the version from `Cargo.toml` and the license texts from the repository, and that it requests no permissions.
 
@@ -440,7 +486,7 @@ The signing secrets belong to the `release` environment and not to the repositor
 
 ## 10. Roadmap
 
-### v0.1.0: one track, start to finish
+### v0.1.0: one track, start to finish (released on 2 January 2027)
 
 Import, frame-exact editing, canvas changes, filmstrip zoom to single frames, preview with sound, undo, autosave and MP4 export.
 
@@ -459,20 +505,21 @@ Every milestone must also pass `cargo test`, a real APK build, `verify-apk.sh` a
 
 ### Later
 
-- **v0.2:** second video track, position and scale controls, background export, relinking missing media, clip volume
-- **v0.3:** audio tracks, waveforms, HEVC and HDR
+- **v0.2:** layers for video, images, sound and text, with order, position, size and volume (done, not released); background export; relinking missing media
+- **v0.3:** moving clips between layers, waveforms, HEVC and HDR
 
 ## 11. Known risks
 
 | Risk | Plan |
 |---|---|
-| Indexing long 4K files with `MediaExtractor` may be slow | Ten minutes of 4K took 2 to 9 seconds on CI emulators, with the file in memory. Measure on a real phone before v0.1.0. If it is too slow there, read the MP4 tables directly in Rust. |
+| Indexing long 4K files with `MediaExtractor` may be slow | Ten minutes of 4K took 2 to 9 seconds on CI emulators, with the file in memory. Measure on a real phone. If it is too slow there, read the MP4 tables directly in Rust. |
 | HDR clips may show wrong colours | Section 6. The app never says colours are right when the decoder did not promise it. |
 | H.264 files made only of open groups are slow to scrub, because decoding starts at the beginning | Accepted, because the frames are right. Check with recordings from real phones. |
 | AAC encoders add a short delay that could shift exported audio | Solved in M6: measured with clicks on the phone before every export, and left out (section 6). |
 | Android 10 can't write files over 4 GB | The export stops and says so. Newer versions have no such limit. |
 | Android's muxer takes microseconds and evens out frame lengths | Export chooses units that fit the frame rate (section 6). The error stays at 1 µs and never adds up. |
-| Some phones report badly when a sample is heard, most of all with Bluetooth | Playback uses `AudioTrack.getTimestamp`, which includes the delay. Without it, the picture is early by that delay. Check on a real phone before v0.1.0. |
+| Some phones report badly when a sample is heard, most of all with Bluetooth | Playback uses `AudioTrack.getTimestamp`, which includes the delay. Without it, the picture is early by that delay. Check on a real phone. |
 | At a cut, the next picture can be late, because its decoder starts at an earlier keyframe | Accepted in preview: the sound goes on and the picture catches up. Export waits for every frame. |
-| Leaving the app may stop a v0.1.0 export | The screen stays on and the window warns about it. Background export is planned for v0.2. |
+| Leaving the app may stop an export | The screen stays on and the window warns about it. Background export is planned for v0.2. |
+| Several large videos at once may need more decoders or speed than a phone has | Section 6: the layers take turns, and the preview says so. Try two or three 1080p and 4K videos on a real phone before the next release. |
 | Decoders vary between phone models | Compare decoded timestamps with the index, and report a mismatch instead of showing a wrong frame. |

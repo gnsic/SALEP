@@ -13,12 +13,16 @@ import java.io.FileInputStream
 import java.io.IOException
 import org.json.JSONObject
 
-/** The video cannot be used. [code] says why, in the same way as a code from Rust. */
+/** A video, an image or a sound cannot be used. [code] says why, in the same way as a code from Rust. */
 class VideoException(val code: String, message: String, cause: Throwable? = null) : IOException(message, cause) {
     companion object {
         /** The file is gone, is not a video container, or may no longer be read. */
         const val UNREADABLE = "videoUnreadable"
         const val NO_VIDEO = "noVideo"
+        const val NO_SOUND = "noAudio"
+
+        /** Like [UNSUPPORTED], for an image or a sound. */
+        const val UNSUPPORTED_FILE = "unsupportedFile"
 
         /** The phone has no decoder for it. */
         const val UNSUPPORTED = "videoUnsupported"
@@ -112,7 +116,8 @@ class VideoFile private constructor(
         val start = context.contentResolver.openFileDescriptor(uri, "r")?.use { file ->
             FileInputStream(file.fileDescriptor).channel.let(Mp4Start::read)
         }
-        if (start != null) return start.audioUs?.let { firstUs + it - start.videoUs }
+        val videoUs = start?.videoUs
+        if (videoUs != null) return start.audioUs?.let { firstUs + it - videoUs }
         // Other kinds of file have no edit lists.
         return firstAudioTime()
     }

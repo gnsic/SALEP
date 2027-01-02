@@ -112,11 +112,11 @@ fn damaged_files_are_refused() {
     }
     let newer = GOLDEN.replace(
         "\"schemaVersion\": 1",
-        "\"schemaVersion\": 2, \"unknown\": []",
+        "\"schemaVersion\": 3, \"unknown\": []",
     );
     assert_eq!(
         Session::open(newer.as_bytes()).err(),
-        Some(Error::UnsupportedSchema(2))
+        Some(Error::UnsupportedSchema(3))
     );
     let older = GOLDEN.replace("\"schemaVersion\": 1", "\"schemaVersion\": 0");
     assert_eq!(
@@ -494,6 +494,11 @@ fn error_codes_are_stable_and_different() {
         (Error::InvalidRotation, "invalidRotation"),
         (Error::InvalidAsset(""), "invalidAsset"),
         (Error::InvalidTimestamps(""), "invalidTimestamps"),
+        (Error::InvalidText, "invalidText"),
+        (Error::InvalidVolume, "invalidVolume"),
+        (Error::InvalidLayers, "invalidLayers"),
+        (Error::TooManyLayers, "tooManyLayers"),
+        (Error::WrongLayer(TrackId(1)), "wrongLayer"),
         (Error::AssetTooShort, "assetTooShort"),
         (Error::FrameOutOfRange, "frameOutOfRange"),
         (Error::SourceOutOfRange, "sourceOutOfRange"),

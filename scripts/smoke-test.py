@@ -14,7 +14,9 @@ import re
 import struct
 import subprocess
 import sys
+import tempfile
 import time
+import zlib
 import xml.etree.ElementTree as ET
 
 APP = "io.github.gnsic.salep"
@@ -53,7 +55,10 @@ def bounds(node):
 
 
 def named(node, name):
-    return name in (node.get("text"), node.get("content-desc"))
+    if name in (node.get("text"), node.get("content-desc")):
+        return True
+    # The file picker shows images without their names, and only describes them: name, size, date.
+    return "documentsui" in node.get("package", "") and node.get("content-desc", "").startswith(f"{name}, ")
 
 
 def find(name, screen):
@@ -72,11 +77,28 @@ def is_enabled(name, screen):
     return not any(l <= left and t <= top and r >= right and b >= bottom for l, t, r, b in disabled)
 
 
+def scroll_tools(name, screen, tries):
+    """On a narrow screen, some tools are further right. Returns whether that may bring one back."""
+    tools = find("Tools", screen)
+    if tools is None or not re.fullmatch(r"Add \w+|Layers|Canvas .+|[\d.]+ fps", name):
+        return False
+    left, top, right, bottom = bounds(tools)
+    # Further out, Android would take this for going back.
+    near, far, y = left + (right - left) // 5, right - (right - left) // 5, (top + bottom) // 2
+    start, end = (far, near) if tries % 4 < 2 else (near, far)
+    shell(f"input swipe {start} {y} {end} {y} 300")
+    return True
+
+
 def wait(*names, gone=()):
     """Waits until all names are on screen, and returns what is on it."""
     deadline = time.monotonic() + TIMEOUT
+    tries = 0
     while time.monotonic() < deadline:
         screen = nodes()
+        missing = [n for n in names if find(n, screen) is None]
+        if missing and scroll_tools(missing[0], screen, tries):
+            tries += 1
         if screen and all(find(n, screen) is not None for n in names) and not any(
             find(n, screen) is not None for n in gone
         ):
@@ -130,11 +152,53 @@ def check_picture(number):
     raise SystemExit(f"FAIL: the preview shows frame {seen} instead of {number}")
 
 
+def check_middle(red, green, blue):
+    """The colour in the middle of the preview."""
+    deadline = time.monotonic() + TIMEOUT
+    while time.monotonic() < deadline:
+        left, top, right, bottom = bounds(find("Preview", wait("Preview")))
+        pixels = adb("exec-out", "screencap")
+        width, height = struct.unpack("<II", pixels[:8])
+        at = len(pixels) - width * height * 4 + ((top + bottom) // 2 * width + (left + right) // 2) * 4
+        seen = tuple(pixels[at : at + 3])
+        if max(abs(a - b) for a, b in zip(seen, (red, green, blue))) < 10:
+            print(f"ok: the middle of the preview is {seen}")
+            return
+        time.sleep(0.5)
+    raise SystemExit(f"FAIL: the middle of the preview is {seen}")
+
+
+def png(side, red, green, blue):
+    """A square image of one colour."""
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    header = struct.pack(">IIBBBBB", side, side, 8, 2, 0, 0, 0)
+    rows = (b"\0" + bytes((red, green, blue)) * side) * side
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
+
+
+def add_layer(kind, file):
+    """Adds a file on a layer of its own. Its clip is selected afterwards, so this lets go of it."""
+    tap("Add layer")
+    tap(kind)
+    choose(file)
+    clip = f"{kind} 1, {file}"
+    wait(clip, "Delete and close gap")
+    tap(clip)
+    wait("Add layer", gone=["Delete and close gap"])
+
+
 def add_video(file):
-    """Chooses a clip in the system's file picker, which remembers the last folder."""
+    """Chooses a clip in the project, or in the system's file picker."""
     tap("Add video")
     if wait_for_one("Choose from phone", file, "Show roots") == "Choose from phone":
         tap("Choose from phone")
+    choose(file)
+
+
+def choose(file):
+    """Chooses a file in the system's file picker, which remembers the last folder."""
     if wait_for_one(file, "Show roots") != file:
         tap("Show roots")
         tap("Downloads")
@@ -277,10 +341,15 @@ def main(apk, pictures):
     adb("uninstall", APP, check=False)
     adb("install", apk)
     adb("logcat", "-c", check=False)
-    for clip in ("bframes", *HDR):
-        adb("push", str(CLIPS / f"{clip}.mp4"), f"{DOWNLOADS}/salep-{clip}.mp4")
+    for clip in ("bframes.mp4", "song.mp3", *(f"{hdr}.mp4" for hdr in HDR)):
+        adb("push", str(CLIPS / clip), f"{DOWNLOADS}/salep-{clip}")
+    with tempfile.NamedTemporaryFile(suffix=".png") as logo:
+        logo.write(png(100, 220, 0, 0))
+        logo.flush()
+        adb("push", logo.name, f"{DOWNLOADS}/salep-logo.png")
+    for clip in shell(f"ls {DOWNLOADS}").split():
         # The picker only lists files that Android has noticed.
-        path = f"file://{DOWNLOADS}/salep-{clip}.mp4"
+        path = f"file://{DOWNLOADS}/{clip}"
         shell(f"am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d {path}", check=False)
 
     start()
@@ -484,12 +553,59 @@ def main(apk, pictures):
     tap("Undo")
     wait(clip, gone=[f"Clip 2, {file}"])
 
+    # A title, an image and a song, each on a layer of its own. The project opens at its start.
+    kill()
+    start()
+    tap("Beach trip")
+    wait("00:00:00:00", clip)
+    tap("Add layer")
+    screen = wait("Video", "Image", "Sound", "Text")
+    check_touch_targets("the window for a new layer", screen)
+    picture("12-add-layer")
+    tap("Text", screen)
+    wait("New text", "Words", "Serif")
+    check_touch_targets("the text editor")
+    picture("12-new-text")
+    tap("Words")
+    shell("input text Title")
+    tap("Add text")
+    title = "Text 1, Title"
+    wait(title, "Edit text", gone=["New text"])
+    picture("12-title")
+    tap(title)
+    wait("Add layer", gone=["Edit text"])
+    add_layer("Image", "salep-logo.png")
+    check_middle(220, 0, 0)
+    add_layer("Sound", "salep-song.mp3")
+    picture("12-layers")
+    kill()
+
+    start()
+    tap("Beach trip")
+    wait("00:00:00:00", clip, title, "Image 1, salep-logo.png")
+    check_middle(220, 0, 0)
+    tap("Layers")
+    layers = ["Image: salep-logo.png", "Text: Title", "Sound: salep-song.mp3"]
+    wait(*layers, "Video: salep-bframes.mp4", "Volume of Sound: salep-song.mp3")
+    check_touch_targets("the window with the layers")
+    picture("12-layers-window")
+    for layer in layers:
+        tap(f"Delete {layer}")
+        wait("Close", gone=[layer])
+    tap("Close")
+    wait(clip, gone=[title, "Layers"])
+    check_picture(0)
+    kill()
+    start()
+    tap("Beach trip")
+    wait("00:00:00:00", clip)
+
     # What happens to HDR depends on the phone, but it is never silent about a problem.
     refused, warned = "This phone can't play this kind of video.", "Colours may look wrong"
     for hdr in HDR:
         add_video(f"salep-{hdr}.mp4")
         ending = import_result(refused, warned)
-        picture(f"12-{hdr}")
+        picture(f"13-{hdr}")
         if hdr == "hdr-8bit" and ending == refused:
             raise SystemExit("FAIL: every device can play the 8-bit HDR clip")
         if ending is not None:
@@ -506,7 +622,7 @@ def main(apk, pictures):
     tap("More actions for Harbour")
     tap("Delete")
     wait("Delete Harbour?")
-    picture("13-delete")
+    picture("14-delete")
     tap("Delete")
     wait("No projects yet")
     kill()

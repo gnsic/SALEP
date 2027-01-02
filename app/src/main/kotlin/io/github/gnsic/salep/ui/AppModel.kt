@@ -20,22 +20,27 @@ import io.github.gnsic.salep.core.Command
 import io.github.gnsic.salep.core.Grip
 import io.github.gnsic.salep.core.Landing
 import io.github.gnsic.salep.core.NativeCore
+import io.github.gnsic.salep.core.PictureMove
 import io.github.gnsic.salep.core.Project
 import io.github.gnsic.salep.core.ProjectEntry
 import io.github.gnsic.salep.core.ProjectState
 import io.github.gnsic.salep.core.ProjectStore
 import io.github.gnsic.salep.core.SalepCoreException
 import io.github.gnsic.salep.core.SavedProject
+import io.github.gnsic.salep.core.Text
 import io.github.gnsic.salep.core.Thumbnail
 import io.github.gnsic.salep.core.Timebase
+import io.github.gnsic.salep.core.TrackKind
 import io.github.gnsic.salep.media.AudioFocus
 import io.github.gnsic.salep.media.ExportException
 import io.github.gnsic.salep.media.ExportFile
 import io.github.gnsic.salep.media.Exporter
 import io.github.gnsic.salep.media.Filmstrip
+import io.github.gnsic.salep.media.ImageFile
 import io.github.gnsic.salep.media.Playback
 import io.github.gnsic.salep.media.Preview
 import io.github.gnsic.salep.media.Shown
+import io.github.gnsic.salep.media.SoundFile
 import io.github.gnsic.salep.media.VideoDecoder
 import io.github.gnsic.salep.media.VideoEncoders
 import io.github.gnsic.salep.media.VideoException
@@ -128,6 +133,10 @@ class AppModel(private val app: Application, private val savedState: SavedStateH
     var shown by mutableStateOf(Shown.GAP)
         private set
 
+    /** Whether [frame] has more videos than this phone can decode together. */
+    var isSlow by mutableStateOf(false)
+        private set
+
     val isPlaying: Boolean get() = run != null
 
     /** Whether the sound of a video could not be played since playback last started. */
@@ -142,12 +151,21 @@ class AppModel(private val app: Application, private val savedState: SavedStateH
     var drag: Drag? by mutableStateOf(null)
         private set
 
+    /** Where fingers move the selected picture, until the edit that it ends with is saved. */
+    var picture: PictureMove? by mutableStateOf(null)
+        private set
+    private var isPictureDropped = false
+
     /** Goes up with every new thumbnail. Read it before [thumbnail] to draw again when one is ready. */
     var newThumbnails by mutableIntStateOf(0)
         private set
 
-    /** From 0 to 1 while a video is being read, and null otherwise. */
+    /** From 0 to 1 while a file is being read, and null otherwise. Only videos take long. */
     var importProgress: Float? by mutableStateOf(null)
+        private set
+
+    /** What kind of file is being read. */
+    var importKind by mutableStateOf(TrackKind.VIDEO)
         private set
 
     /** True after importing an HDR video that this phone cannot convert. */
@@ -230,10 +248,20 @@ class AppModel(private val app: Application, private val savedState: SavedStateH
 
     fun setFills(clip: Long, fills: Boolean) = edit { it.apply(Command.setPlacement(clip, fills)) }
 
-    /** Cuts the clip at the playhead in two. */
+    /**
+     * The clip that [split] cuts: the selected one if the playhead is in it, and otherwise the one on the
+     * lowest video layer. At the first frame of a clip there is a cut already.
+     */
+    fun clipToSplit(): Clip? {
+        val state = editor ?: return null
+        val isHere = { clip: Clip -> frame > clip.start && frame < clip.end }
+        return state.clip(selected)?.takeIf(isHere) ?: state.clipAt(frame)?.takeIf(isHere)
+    }
+
+    /** Cuts a clip at the playhead in two. */
     fun split() {
         val at = frame
-        val clip = editor?.clipAt(at) ?: return
+        val clip = clipToSplit() ?: return
         edit { it.apply(Command.split(clip.id, at)) }
     }
 
@@ -252,8 +280,98 @@ class AppModel(private val app: Application, private val savedState: SavedStateH
         }
     }
 
+    /** Adds another clip of a file that is already in the project, at the playhead and on its own layer. */
+    fun insertOnLayer(asset: Long, onDone: () -> Unit) = addOnLayer(onDone) { project, at ->
+        project.apply(Command.addToLayer(asset, at))
+    }
+
+    fun addText(text: Text, onDone: () -> Unit) = addOnLayer(onDone) { project, at -> project.apply(Command.addText(text, at)) }
+
+    private fun addOnLayer(onDone: () -> Unit, change: (SavedProject, Long) -> Unit) {
+        val at = frame
+        attempt {
+            addClip(selects = true) { change(it, at) }
+            onDone()
+        }
+    }
+
+    fun setText(clip: Long, text: Text, onDone: () -> Unit) = edit(onDone) { it.apply(Command.setText(clip, text)) }
+
+    fun setVolume(layer: Long, percent: Int) = edit { it.apply(Command.setVolume(layer, percent)) }
+
+    fun moveLayer(layer: Long, up: Boolean) = edit { it.apply(Command.moveTrack(layer, up)) }
+
+    fun deleteLayer(layer: Long) = edit { it.apply(Command.deleteTrack(layer)) }
+
     fun select(clip: Long?) {
         selected = clip
+    }
+
+    /** The selected clip, if it has a picture and the preview shows it now. */
+    private fun selectedPicture(): Clip? {
+        val track = editor?.trackOf(selected)?.takeIf { it.kind != TrackKind.AUDIO } ?: return null
+        return track.clipAt(frame)?.takeIf { it.id == selected }
+    }
+
+    fun canMovePicture(): Boolean = picture == null && drag == null && export == null && selectedPicture() != null
+
+    /**
+     * Shows the selected picture moved by [dx] and [dy] and made [zoom] millionths as large. Nothing
+     * changes until [dropPicture]. Rust decides where it goes.
+     */
+    fun movePicture(dx: Long, dy: Long, zoom: Long, threshold: Long) {
+        if (isPictureDropped) return
+        pause()
+        val editing = project ?: return
+        val state = editor ?: return
+        val clip = selectedPicture() ?: return cancelPicture()
+        try {
+            picture = editing.movePicture(clip, dx, dy, zoom, threshold)
+        } catch (_: SalepCoreException) {
+            // An undo that was still running has taken the clip away.
+            return cancelPicture()
+        }
+        preview?.show(editing, state, frame, picture)
+    }
+
+    /** Makes the edit that the fingers have been showing, as one undo step. */
+    fun dropPicture() {
+        val dropped = picture?.takeIf { !isPictureDropped } ?: return
+        isPictureDropped = true
+        attempt {
+            try {
+                if (editor?.clip(dropped.clip)?.placement != dropped.placement) {
+                    editNow { it.apply(Command.setPlacement(dropped.clip, dropped.placement)) }
+                }
+            } finally {
+                isPictureDropped = false
+                picture = null
+                seek(frame)
+            }
+        }
+    }
+
+    /** Puts the picture back after Android has taken the touch away. */
+    fun cancelPicture() {
+        if (picture == null || isPictureDropped) return
+        picture = null
+        seek(frame)
+    }
+
+    /**
+     * Where the selected picture is on the canvas: left, top, width and height in 1/256 pixels. It is
+     * null if there is none, and during playback.
+     */
+    fun pictureRect(): LongArray? {
+        picture?.let { return it.rect }
+        if (isPlaying) return null
+        val clip = selectedPicture() ?: return null
+        return try {
+            project?.movePicture(clip, dx = 0, dy = 0, zoom = 1_000_000, threshold = 0)?.rect
+        } catch (_: SalepCoreException) {
+            // An edit has just removed it. The new state arrives in a moment.
+            null
+        }
     }
 
     /** Starts to move or trim [clip]. Nothing changes until [drop]. */
@@ -324,7 +442,7 @@ class AppModel(private val app: Application, private val savedState: SavedStateH
     fun play() {
         val editing = project ?: return
         val state = editor?.takeIf { it.length > 0 } ?: return
-        if (isPlaying || drag != null) return
+        if (isPlaying || drag != null || picture != null) return
         if (!focus.take()) {
             problem = NO_SOUND
             return
@@ -385,15 +503,28 @@ class AppModel(private val app: Application, private val savedState: SavedStateH
     }
 
     /**
-     * Adds a video in the gap at the playhead, or at the end. It stays where it is; the project only
-     * remembers its address.
+     * Adds a file of [kind] on a layer at the playhead. Without [onLayer], a video goes in the gap at the
+     * playhead, or at the end. The file stays where it is; the project only remembers its address.
      */
-    fun import(uri: Uri) {
+    fun import(uri: Uri, kind: TrackKind, onLayer: Boolean) {
         if (importJob?.isActive == true) return
         importProgress = 0f
+        importKind = kind
         importJob = attempt {
             try {
                 keepAccess(uri)
+                if (kind != TrackKind.VIDEO) {
+                    val media = withContext(Dispatchers.IO) {
+                        if (kind == TrackKind.IMAGE) {
+                            ImageFile.read(getApplication(), uri).toJson()
+                        } else {
+                            SoundFile.read(getApplication(), uri) { ensureActive() }.toJson()
+                        }
+                    }
+                    val at = frame
+                    addClip(selects = true) { it.importToLayer(media, index = null, at) }
+                    return@attempt
+                }
                 val (info, showsRightColors) = withContext(Dispatchers.IO) {
                     VideoFile.open(getApplication(), uri).use { file ->
                         val colors = VideoDecoder.showsRightColors(file)
@@ -405,7 +536,9 @@ class AppModel(private val app: Application, private val savedState: SavedStateH
                     }
                 }
                 val at = frame
-                addClip { it.import(info.toJson(), info.index, at) }
+                addClip(selects = onLayer) {
+                    if (onLayer) it.importToLayer(info.toJson(), info.index, at) else it.import(info.toJson(), info.index, at)
+                }
                 hasWrongColors = !showsRightColors
             } finally {
                 importProgress = null
@@ -429,7 +562,8 @@ class AppModel(private val app: Application, private val savedState: SavedStateH
         pause()
         export = Export.Running(0, state.length)
         // Some phones have only one decoder for large videos.
-        preview?.freeDecoder()
+        preview?.freeDecoders()
+        filmstrip?.pause()
         exportJob = attempt {
             var finished: Export? = null
             try {
@@ -444,6 +578,7 @@ class AppModel(private val app: Application, private val savedState: SavedStateH
                 }
             } finally {
                 export = finished
+                filmstrip?.resume()
             }
         }
     }
@@ -516,12 +651,18 @@ class AppModel(private val app: Application, private val savedState: SavedStateH
     private suspend fun show(opened: SavedProject) {
         project = opened
         savedState[OPEN_PROJECT] = opened.number
-        preview = Preview(getApplication()) { found -> scope.launch(Dispatchers.Main) { shown = found } }
+        preview = Preview(getApplication()) { found ->
+            scope.launch(Dispatchers.Main) {
+                shown = found
+                isSlow = preview?.isSlow == true
+            }
+        }
         playback = Playback(getApplication())
         filmstrip = Filmstrip(getApplication()) { scope.launch(Dispatchers.Main) { newThumbnails++ } }
         moveTo(0)
         selected = null
         drag = null
+        picture = null
         showEditor(withContext(disk) { editorFor(opened) })
         restoreIndexes(opened)
     }
@@ -536,7 +677,7 @@ class AppModel(private val app: Application, private val savedState: SavedStateH
             cancelDrag()
             moveTo(timebase.frameFrom(old, frame))
         }
-        if (editor.project.clips.none { it.id == selected }) selected = null
+        if (editor.project.clip(selected) == null) selected = null
         val playing = run
         val editing = project
         if (playing != null && editing != null) {
@@ -561,7 +702,7 @@ class AppModel(private val app: Application, private val savedState: SavedStateH
 
     /** Reads videos again whose index is lost or damaged. Until then the preview says so. */
     private fun restoreIndexes(opened: SavedProject) {
-        val lost = opened.state.assets.filter { !it.hasIndex }
+        val lost = opened.state.assets.filter { it.kind == TrackKind.VIDEO && !it.hasIndex }
         if (lost.isEmpty()) return
         scope.launch {
             for (asset in lost) {
@@ -596,15 +737,18 @@ class AppModel(private val app: Application, private val savedState: SavedStateH
     private val editor: ProjectState? get() = (screen as? Screen.Editor)?.project
 
     /** Makes an edit that adds one clip, and goes to its first frame. */
-    private suspend fun addClip(change: (SavedProject) -> Unit) {
-        val before = editor?.clips.orEmpty().mapTo(HashSet()) { it.id }
+    private suspend fun addClip(selects: Boolean = false, change: (SavedProject) -> Unit) {
+        fun clips() = editor?.tracks.orEmpty().flatMap { it.clips }
+        val before = clips().mapTo(HashSet()) { it.id }
         editNow(change)
-        editor?.clips?.firstOrNull { it.id !in before }?.let { seek(it.start) }
+        val added = clips().firstOrNull { it.id !in before } ?: return
+        seek(added.start)
+        if (selects) selected = added.id
     }
 
-    /** Ignored while a finger holds a clip, because the edit could take the clip away, and during an export. */
+    /** Ignored while a finger holds something, because the edit could take it away, and during an export. */
     private fun edit(onDone: () -> Unit = {}, change: (SavedProject) -> Unit) {
-        if (drag != null || export != null) return
+        if (drag != null || picture != null || export != null) return
         attempt {
             editNow(change)
             onDone()

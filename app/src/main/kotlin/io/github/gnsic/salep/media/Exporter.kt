@@ -5,6 +5,7 @@ import android.content.Context
 import androidx.core.net.toUri
 import io.github.gnsic.salep.core.ProjectState
 import io.github.gnsic.salep.core.SavedProject
+import io.github.gnsic.salep.core.TrackKind
 import java.io.IOException
 import java.util.concurrent.CancellationException
 
@@ -33,7 +34,7 @@ class Exporter(private val context: Context, private val project: SavedProject, 
     }
 
     private fun makeFile(file: ExportFile, onFrame: (Long) -> Unit): Boolean = try {
-        checkVideos()
+        checkFiles()
         file.refuseIfIn(state.assets)
         val encoding = VideoEncoders.encodingFor(state.canvas) ?: fail("No encoder for ${state.canvas}")
         file.clear()
@@ -52,13 +53,20 @@ class Exporter(private val context: Context, private val project: SavedProject, 
         throw ExportException(ExportException.ENCODING, "The export failed", error)
     }
 
-    /** Otherwise the end of a long export could be the first to notice that a video is gone. */
-    private fun checkVideos() {
-        for (clip in state.clips.distinctBy { it.asset }) {
-            val asset = state.asset(clip.asset)
+    /** Otherwise the end of a long export could be the first to notice that a file is gone. */
+    private fun checkFiles() {
+        val clips = state.tracks.flatMap { it.clips }.filter { it.text == null }
+        for (clip in clips.sortedBy { it.start }.distinctBy { it.asset }) {
             try {
-                if (asset?.hasIndex != true) throw IOException("No index")
-                VideoFile.open(context, asset.uri.toUri()).close()
+                val asset = state.asset(clip.asset) ?: throw IOException("No asset")
+                when (asset.kind) {
+                    TrackKind.VIDEO -> {
+                        if (!asset.hasIndex) throw IOException("No index")
+                        VideoFile.open(context, asset.uri.toUri()).close()
+                    }
+                    TrackKind.IMAGE -> ImageFile.read(context, asset.uri.toUri())
+                    else -> VideoFile.extractorFor(context, asset.uri.toUri()).release()
+                }
             } catch (error: IOException) {
                 throw ExportException(ExportException.MISSING, "Asset ${clip.asset} cannot be opened", error, clip.start)
             }

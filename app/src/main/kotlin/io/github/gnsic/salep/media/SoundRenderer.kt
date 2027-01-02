@@ -7,26 +7,33 @@ import io.github.gnsic.salep.core.Asset
 import io.github.gnsic.salep.core.NativeCore
 import io.github.gnsic.salep.core.ProjectState
 import io.github.gnsic.salep.core.SavedProject
+import io.github.gnsic.salep.core.Track
+import io.github.gnsic.salep.core.TrackKind
 import java.io.Closeable
 
 /**
  * Makes the sound of any frame of a project, as 48 kHz stereo.
  *
- * Rust says which samples of which video are heard, and [SoundReader] fetches them. Everything else
- * is silent. Use it on one thread.
+ * Rust says which samples of which file are heard on each layer, [SoundReader] fetches them, and
+ * [Mixer] adds the layers. Everything else is silent. Use it on one thread.
  */
 class SoundRenderer(private val context: Context) : Closeable {
-    /** An open video. Without a [reader] it cannot be heard. */
-    private class Source(val asset: Long, val reader: SoundReader?)
+    /** An open file for one layer. Without a [reader] it cannot be heard. */
+    private class Source(val track: Long, val asset: Long, val reader: SoundReader?)
 
-    private val sources = ArrayList<Source>(MOST_SOURCES)
+    private val sources = ArrayList<Source>()
+    private val mixer = Mixer()
+
+    /** What one layer adds. */
+    private var piece = ShortArray(4096)
+    private var mostSources = SPARE_SOURCES
     private var segments = LongArray(4 * NativeCore.AUDIO_VALUES)
 
     /** The sound of the last frame, with a left and a right value for each sample. */
     var samples = ShortArray(4096)
         private set
 
-    /** Whether a video has sound that this phone cannot play. [retry] forgets it. */
+    /** Whether a file has sound that this phone cannot play. [retry] forgets it. */
     var isMissingSound = false
         private set
 
@@ -35,60 +42,79 @@ class SoundRenderer(private val context: Context) : Closeable {
         val start = project.sampleAt(frame)
         val count = (project.sampleAt(frame + 1) - start).toInt()
         if (samples.size < count * 2) samples = ShortArray(count * 2)
-        samples.fill(0, 0, count * 2)
-        var found = project.resolveAudio(state.track, frame, frame + 1, segments)
-        while (found * NativeCore.AUDIO_VALUES > segments.size) {
-            segments = LongArray(found * NativeCore.AUDIO_VALUES)
-            found = project.resolveAudio(state.track, frame, frame + 1, segments)
+        mixer.begin(count)
+        mostSources = SPARE_SOURCES
+        for (at in state.tracks.indices) if (state.tracks[at].kind.hasSound) mostSources++
+        for (at in state.tracks.indices) {
+            val track = state.tracks[at]
+            if (track.kind.hasSound && track.volume > 0) add(project, state, track, frame, start)
         }
-        for (segment in 0 until found) {
-            val at = segment * NativeCore.AUDIO_VALUES
-            // An edit may have just put a new video here. It comes with the next state.
-            val asset = state.asset(segments[at]) ?: continue
-            read(asset, segments[at + 2], segments[at + 3].toInt(), (segments[at + 1] - start).toInt())
-        }
+        mixer.finish(samples, count)
         return count
     }
 
-    private fun read(asset: Asset, position: Long, count: Int, at: Int) {
-        val reader = sourceOf(asset).reader ?: return
-        try {
-            reader.read(position, count, samples, at)
-        } catch (error: VideoException) {
-            samples.fill(0, at * 2, (at + count) * 2)
-            reader.close()
-            sources[sources.size - 1] = silent(asset, error)
+    private fun add(project: SavedProject, state: ProjectState, track: Track, frame: Long, start: Long) {
+        var found = project.resolveAudio(track.id, frame, frame + 1, segments)
+        while (found * NativeCore.AUDIO_VALUES > segments.size) {
+            segments = LongArray(found * NativeCore.AUDIO_VALUES)
+            found = project.resolveAudio(track.id, frame, frame + 1, segments)
+        }
+        for (segment in 0 until found) {
+            val at = segment * NativeCore.AUDIO_VALUES
+            // An edit may have just put a new file here. It comes with the next state.
+            val asset = state.asset(segments[at]) ?: continue
+            val count = segments[at + 3].toInt()
+            if (read(track.id, asset, segments[at + 2], count)) {
+                mixer.add(piece, (segments[at + 1] - start).toInt(), count, track.volume)
+            }
         }
     }
 
-    /** The source that was used last is at the end. */
-    private fun sourceOf(asset: Asset): Source {
+    /** Fills [piece], or returns false if nothing can be heard. */
+    private fun read(track: Long, asset: Asset, position: Long, count: Int): Boolean {
+        val reader = sourceOf(track, asset).reader ?: return false
+        if (piece.size < count * 2) piece = ShortArray(count * 2)
+        try {
+            reader.read(position, count, piece, 0)
+            return true
+        } catch (error: VideoException) {
+            reader.close()
+            sources[sources.size - 1] = silent(track, asset, error)
+            return false
+        }
+    }
+
+    /**
+     * The source that was used last is at the end. There are always more than one frame needs, so this
+     * never closes one that is heard now.
+     */
+    private fun sourceOf(track: Long, asset: Asset): Source {
         for (at in sources.indices.reversed()) {
             val source = sources[at]
-            if (source.asset != asset.id) continue
+            if (source.asset != asset.id || source.track != track) continue
             if (at != sources.size - 1) {
                 sources.removeAt(at)
                 sources.add(source)
             }
             return source
         }
-        if (sources.size == MOST_SOURCES) sources.removeAt(0).reader?.close()
+        while (sources.size >= mostSources) sources.removeAt(0).reader?.close()
         val source = try {
-            Source(asset.id, SoundReader(context, asset.uri.toUri()))
+            Source(track, asset.id, SoundReader(context, asset.uri.toUri()))
         } catch (error: VideoException) {
-            silent(asset, error)
+            silent(track, asset, error)
         }
         sources.add(source)
         return source
     }
 
-    private fun silent(asset: Asset, error: VideoException): Source {
-        // If the whole video is gone, the preview says so.
-        if (error.code != VideoException.UNREADABLE) isMissingSound = true
-        return Source(asset.id, null)
+    private fun silent(track: Long, asset: Asset, error: VideoException): Source {
+        // If a whole video is gone, the preview says so.
+        if (error.code != VideoException.UNREADABLE || asset.kind == TrackKind.AUDIO) isMissingSound = true
+        return Source(track, asset.id, null)
     }
 
-    /** Tries videos again that could not be heard. */
+    /** Tries files again that could not be heard. */
     fun retry() {
         isMissingSound = false
         sources.removeAll { it.reader == null }
@@ -100,7 +126,7 @@ class SoundRenderer(private val context: Context) : Closeable {
     }
 
     private companion object {
-        /** So that cuts back and forth between a few videos do not open them every time. */
-        const val MOST_SOURCES = 4
+        /** So that cuts back and forth between a few files do not open them every time. */
+        const val SPARE_SOURCES = 3
     }
 }

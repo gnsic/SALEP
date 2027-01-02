@@ -70,6 +70,63 @@ object Icons {
         horizontalLineTo(13f)
     }
 
+    val Up = icon("Up") {
+        moveTo(5f, 15f)
+        lineTo(12f, 8f)
+        lineTo(19f, 15f)
+    }
+    val Down = icon("Down") {
+        moveTo(5f, 9f)
+        lineTo(12f, 16f)
+        lineTo(19f, 9f)
+    }
+    val Delete = icon("Delete") {
+        moveTo(4f, 7f)
+        horizontalLineTo(20f)
+        moveTo(9f, 7f)
+        verticalLineTo(4f)
+        horizontalLineTo(15f)
+        verticalLineTo(7f)
+        moveTo(6f, 7f)
+        lineTo(7f, 20f)
+        horizontalLineTo(17f)
+        lineTo(18f, 7f)
+    }
+    val Image = icon("Image") {
+        moveTo(4f, 5f)
+        horizontalLineTo(20f)
+        verticalLineTo(19f)
+        horizontalLineTo(4f)
+        close()
+        moveTo(4f, 17f)
+        lineTo(10f, 11f)
+        lineTo(17f, 19f)
+        moveTo(15f, 9.5f)
+        horizontalLineToRelative(0.01f)
+    }
+    val Sound = icon("Sound") {
+        moveTo(9f, 17f)
+        verticalLineTo(5f)
+        lineTo(19f, 4f)
+        verticalLineTo(15f)
+        for (x in listOf(9f, 19f)) {
+            val y = if (x == 9f) 17f else 15f
+            moveTo(x, y)
+            arcToRelative(2.5f, 2.5f, 0f, isMoreThanHalf = true, isPositiveArc = true, -5f, 0f)
+            arcToRelative(2.5f, 2.5f, 0f, isMoreThanHalf = true, isPositiveArc = true, 5f, 0f)
+        }
+    }
+    val Text = icon("Text") {
+        moveTo(5f, 8f)
+        verticalLineTo(5f)
+        horizontalLineTo(19f)
+        verticalLineTo(8f)
+        moveTo(12f, 5f)
+        verticalLineTo(19f)
+        moveTo(9f, 19f)
+        horizontalLineTo(15f)
+    }
+
     private fun icon(
         name: String,
         mirrored: Boolean = false,
