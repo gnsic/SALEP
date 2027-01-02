@@ -24,7 +24,6 @@ import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -213,19 +212,33 @@ class LayersTest {
         val third = addVideo("bframes", frame = 20)
         project.apply(Command.setPlacement(second.id, Placement(fills = false, 0, 0, 500_000)))
         project.apply(Command.setPlacement(third.id, Placement(fills = false, 300_000, 300_000, 300_000)))
-        val frames = listOf(0L, 9L, 10L, 25L, 26L, 27L, 80L, 24L, 95L)
+        val frames = listOf(0L, 9L, 10L, 25L, 26L, 27L, 80L, 24L, 95L) + (28L..47L)
         val many = frames.map { draw(it).toBytes() }
         assertFalse(renderer.isSlow)
         assertEquals("the one in the middle shows its own frame", 15, number(160.0))
         for (limit in 1..2) {
             FrameRenderer(Fixtures.context, mostDecoders = limit).use { few ->
                 frames.forEachIndexed { at, frame ->
-                    assertArrayEquals("frame $frame with $limit decoders", many[at], draw(frame, with = few).toBytes())
+                    assertSame("frame $frame with $limit decoders", many[at], draw(frame, with = few).toBytes())
                 }
                 draw(25, with = few)
                 assertTrue("the preview says so", few.isSlow)
             }
         }
+    }
+
+    /** Says where the pictures differ, so that it is clear which layer is wrong. */
+    private fun assertSame(name: String, expected: ByteArray, actual: ByteArray) {
+        if (expected.contentEquals(actual)) return
+        val (right, wrong) = Pixels(canvas, expected) to Pixels(canvas, actual)
+        val places = (0 until canvas.height).flatMap { y -> (0 until canvas.width).map { it to y } }
+            .filter { (x, y) -> right.at(x, y) != wrong.at(x, y) }
+        val (xs, ys) = places.map { it.first } to places.map { it.second }
+        val (x, y) = places.first()
+        throw AssertionError(
+            "$name: ${places.size} pixels from ${xs.min()}, ${ys.min()} to ${xs.max()}, ${ys.max()} differ. " +
+                "At $x, $y it is ${wrong.at(x, y)} instead of ${right.at(x, y)}",
+        )
     }
 
     /** What the second video shows at frame 25. It is half as large as the canvas. */
@@ -262,7 +275,7 @@ class LayersTest {
         assertTrue("blue is below", seen.at(160, 140).let { it[2] > 200 && it[0] < 60 })
         assertEquals("nothing is beside it", listOf(0, 0, 0), seen.at(60, 90))
 
-        val wide = png("wide.png", 6_000, 4) { _, _ -> Color.GREEN }
+        val wide = png("wide.png", 6_000, 200) { _, _ -> Color.GREEN }
         assertEquals(6_000, ImageFile.read(Fixtures.context, wide).toJson().getInt("width"))
         assertEquals(4_096, ImageFile.decode(Fixtures.context, wide, 4_096).width)
         addImage(wide)
@@ -281,15 +294,16 @@ class LayersTest {
     /** While fingers move a picture, it is drawn exactly as it will be after they let go. */
     @Test
     fun aMovedPictureIsDrawnWhereItWillBe() {
-        addImage(png("below.png", 32, 18) { _, _ -> Color.RED })
         val video = addVideo()
+        addImage(png("below.png", 32, 18) { _, _ -> Color.RED })
+        project.apply(Command.moveTrack(project.state.trackOf(video.id)!!.id, up = true))
         val text = addText(words())
         for (clip in listOf(video, text)) {
             val before = draw(5).toBytes()
             val move = project.movePicture(clip, dx = 40 * 256, dy = -20 * 256, zoom = 600_000, threshold = 0)
             assertEquals(Shown.PICTURE, renderer.draw(project, project.state, 5, move))
             val moved = read(renderer).toBytes()
-            assertNotEquals(before.toList(), moved.toList())
+            assertFalse("nothing has moved", before.contentEquals(moved))
             project.apply(Command.setPlacement(clip.id, move.placement))
             assertArrayEquals(moved, draw(5).toBytes())
             assertNull(renderer.problem)

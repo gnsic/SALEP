@@ -90,6 +90,9 @@ class VideoDecoder(context: Context, uri: Uri, private val index: FrameIndex, ev
     }
 
     override fun close() {
+        // The picture may still have to be drawn, and its memory goes away with the decoder. The layer
+        // could then be black.
+        GLES30.glFinish()
         codec.release()
         releaseTexture()
     }
