@@ -12,9 +12,13 @@ jobs:
         with:
           node-version: 20
       - name: Export with Repomix
-        run: npx -y repomix --style plain --output repo_tamami.txt --split-output 5mb --no-gitignore
+        run: >
+          npx -y repomix
+          --style plain
+          --output repo_tamami.txt
+          --split-output 5mb
+          --ignore "Cargo.lock,gradlew,gradlew.bat,gradle/wrapper/**,LICENSE,COPYING,**/THIRD_PARTY*,**/*licenses*.txt,**/*LICENSES*.txt,**/NOTICE*,**/*.mp4,**/*.jar,**/*.png,**/*.webp,.github/workflows/export-txt.yml"
       - uses: actions/upload-artifact@v4
         with:
           name: repo-txt-export
           path: repo_tamami*.txt
-          
