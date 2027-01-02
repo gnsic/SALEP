@@ -80,7 +80,7 @@ def is_enabled(name, screen):
 def scroll_tools(name, screen, tries):
     """On a narrow screen, some tools are further right. Returns whether that may bring one back."""
     tools = find("Tools", screen)
-    if tools is None or not re.fullmatch(r"Add \w+|Layers|Canvas .+|[\d.]+ fps", name):
+    if tools is None or not re.fullmatch(r"Add \w+|Layers|Canvas .+|[\d.]+ fps|Edit text|Transform|Delete( and close gap)?", name):
         return False
     left, top, right, bottom = bounds(tools)
     # Further out, Android would take this for going back.
@@ -291,6 +291,30 @@ def drag(name, across, hold=False):
     left, top, right, bottom = bounds(find(name, wait(name)))
     x, y = (left + right) // 2, (top + bottom) // 2
     shell(f"input {'draganddrop' if hold else 'swipe'} {x} {y} {x + across} {y} 1500")
+
+
+def scroll_timeline(across):
+    """Scrolls with a finger on the times at the top, where it can't pick anything up."""
+    left, top, right, bottom = bounds(find("Timeline", wait("Timeline")))
+    x, y = (left + right) // 2, top + 20
+    shell(f"input swipe {x} {y} {x + across} {y} 1000")
+
+
+def keys(screen=None):
+    """The times of the keys of the selected clip."""
+    found = [n.get("content-desc", "") for n in screen or nodes()]
+    return sorted(name for name in found if name.startswith("Key at "))
+
+
+def wait_for_keys(what, is_right):
+    deadline = time.monotonic() + TIMEOUT
+    while time.monotonic() < deadline:
+        seen = keys()
+        if is_right(seen):
+            print("ok:", what, seen)
+            return seen
+        time.sleep(0.5)
+    raise SystemExit(f"FAIL: {what}: the keys are {seen}")
 
 
 def type_into(field, text):
@@ -572,6 +596,56 @@ def main(apk, pictures):
     title = "Text 1, Title"
     wait(title, "Edit text", gone=["New text"])
     picture("12-title")
+
+    # The title moves down: a key at the start, and another one where a number is typed.
+    tap("Transform")
+    wait("More X", "More Y", "Add key")
+    tap("Add key")
+    wait("Delete key", "Key at 00:00:00:00")
+    check_touch_targets("the panel for the position")
+    scroll_timeline(-250)
+    wait("Add key", gone=["00:00:00:00"])
+    tap("Y: 0 px")
+    wait("Set")
+    check_touch_targets("the window for a number")
+    # The old number is selected, so this replaces it.
+    shell("input text 300")
+    tap("Set")
+    wait("Y: 300 px", "Delete key", gone=["Set"])
+    both = wait_for_keys("two keys", lambda k: len(k) == 2)
+    tap("Previous key")
+    wait("Y: 0 px", "00:00:00:00")
+    tap("Curve: Steady")
+    wait("Steady", "Smooth", "Jump")
+    check_touch_targets("the window for a curve")
+    picture("12-curves")
+    tap("Smooth")
+    wait("Curve: Smooth", gone=["Jump"])
+    drag(both[1], 100, hold=True)
+    moved = wait_for_keys("moved a key", lambda k: len(k) == 2 and k[0] == both[0] and k[1] > both[1])
+    tap("Undo")
+    wait_for_keys("moved it back", lambda k: k == both)
+    tap("Redo")
+    wait_for_keys("moved it again", lambda k: k == moved)
+    tap("Rotation")
+    tap("More Angle")
+    wait("Angle: 1°", "Add key")
+    check_touch_targets("the panel for the rotation")
+    picture("12-transform")
+    kill()
+
+    start()
+    tap("Beach trip")
+    tap(title)
+    wait_for_keys("the keys are still there", lambda k: k == moved)
+    tap("Transform")
+    wait("Y: 0 px", "Curve: Smooth")
+    tap("Next key")
+    wait("Y: 300 px", "Delete key")
+    tap("Delete key")
+    wait_for_keys("deleted a key", lambda k: k == moved[:1])
+    wait("Y: 0 px")
+    tap("Close")
     tap(title)
     wait("Add layer", gone=["Edit text"])
     add_layer("Image", "salep-logo.png")
